@@ -38,7 +38,7 @@ https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 
     ```bash
     python3 -m venv "sam3test"
-    source sam3test/bin/active
+    source sam3test/bin/activate
     ```
 
 2. **Install PyTorch with CUDA support (CUDA>=12.2):**
@@ -58,6 +58,31 @@ https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 
 ⚠️ **Note:** Access to the `sam3.pt` checkpoint must be requested via the SAM 3 Hugging Face [repository](https://huggingface.co/facebook/sam3).
 Once your request is approved, you’ll be able to download and use the `sam3.pt` model for inference with the example shown below.
+
+## Quick Start: SAM 3 Python API
+
+After installation and checkpoint access, run image inference with a single text prompt or multiple prompts:
+
+```python
+from sam3 import SAM3
+
+model = SAM3("sam3.pt")  # or SAM3() to download the default gated checkpoint
+results = model.predict("assets/images/dogs.jpg", prompts=["white dog", "black dog"], conf=0.5)
+results.save("output.jpg")
+```
+
+The new API accepts image paths, PIL images, and uint8 RGB NumPy arrays (HWC).
+It automatically selects CUDA when available, otherwise CPU, or accepts an explicit
+`device="cpu"`. CPU compatibility depends on the underlying model operations.
+
+Results expose `boxes` (pixel XYXY), `masks` (N, H, W), `scores`, `class_ids`
+(CPU tensors), `names`, and `labels`. Use `results.plot()` for a PIL image,
+`results.show()` for a local viewer, or `results.save("output.png")`.
+The image embedding is computed once per image, and each prompt is evaluated separately.
+Overlapping predictions from different prompts are retained.
+
+This high-level API currently supports SAM 3 image inference; the original low-level
+interfaces remain available for advanced workflows.
 
 ## Inference on Image 🎉
 
