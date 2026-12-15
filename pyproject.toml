@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "timm>=1.0.17",
-    "numpy==1.26",
+    "numpy>=1.26,<2",
     "tqdm",
     "ftfy==6.1.1",
     "regex",
@@ -33,12 +33,11 @@ dependencies = [
     "Pillow",
     "pycocotools",
     "einops",
-    "triton; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov"]
-video = ["opencv-python<4.12", "decord", "scipy", "scikit-image"]
+video = ["opencv-python<4.12", "decord", "scipy", "scikit-image", "psutil"]
 visualization = ["matplotlib", "pandas", "scikit-image", "scikit-learn", "opencv-python<4.12"]
 
 [project.urls]

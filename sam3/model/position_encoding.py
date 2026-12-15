@@ -44,10 +44,11 @@ class PositionEmbeddingSine(nn.Module):
                 (precompute_resolution // 32, precompute_resolution // 32),
             ]
             for size in precompute_sizes:
-                tensors = torch.zeros((1, 1) + size, device="cuda")
+                tensors = torch.zeros((1, 1) + size, device="cpu")
                 self.forward(tensors)
                 # further clone and detach it in the cache (just to be safe)
-                self.cache[size] = self.cache[size].clone().detach()
+                key = (*size, tensors.device)
+                self.cache[key] = self.cache[key].clone().detach()
 
     def _encode_xy(self, x, y):
         # The positions are expected to be normalized
@@ -88,7 +89,7 @@ class PositionEmbeddingSine(nn.Module):
     @torch.no_grad()
     def forward(self, x):
         cache_key = None
-        cache_key = (x.shape[-2], x.shape[-1])
+        cache_key = (x.shape[-2], x.shape[-1], x.device)
         if cache_key in self.cache:
             return self.cache[cache_key][None].repeat(x.shape[0], 1, 1, 1)
         y_embed = (

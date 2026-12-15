@@ -114,3 +114,15 @@ def test_training_mode_bypasses_cache(processor):
     processor.set_text_prompt("dog", state)
     assert processor.model.backbone.forward_text.call_count == 2
     assert not processor._text_cache
+
+
+def test_position_encoding_cpu_precompute():
+    from sam3.model.position_encoding import PositionEmbeddingSine
+
+    encoder = PositionEmbeddingSine(16, precompute_resolution=64)
+    x = torch.zeros(2, 1, 16, 16)
+    result = encoder(x)
+    assert result.device.type == "cpu"
+    assert result.shape == (2, 16, 16, 16)
+    fresh = PositionEmbeddingSine(16)(x)
+    torch.testing.assert_close(result, fresh, rtol=0, atol=0)
