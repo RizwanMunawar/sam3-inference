@@ -72,7 +72,7 @@ class Results:
 class SAM3:
     """Load SAM 3 once and run image inference with one or more text prompts."""
 
-    def __init__(self, model=None, device=None):
+    def __init__(self, model=None, device=None, *, compile=False, text_cache_size=16):
         """Use a local checkpoint, or download the default SAM 3 weights."""
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if model is not None and not Path(model).is_file():
@@ -80,8 +80,9 @@ class SAM3:
         network = build_sam3_image_model(
             checkpoint_path=str(model) if model is not None else None,
             device=self.device,
+            compile=compile,
         )
-        self.processor = Sam3Processor(network, device=self.device)
+        self.processor = Sam3Processor(network, device=self.device, text_cache_size=text_cache_size)
 
     def __call__(self, source, prompts, **kwargs):
         return self.predict(source, prompts, **kwargs)
@@ -130,11 +131,13 @@ class SAM3:
             scores.append(score)
             class_ids.append(torch.full((len(score),), idx, dtype=torch.long))
 
+        # Avoid allocating and copying result tensors for a single prompt.
+        merge = lambda parts: parts[0] if len(parts) == 1 else torch.cat(parts)
         return Results(
             image=image,
-            boxes=torch.cat(boxes),
-            masks=torch.cat(masks),
-            scores=torch.cat(scores),
-            class_ids=torch.cat(class_ids),
+            boxes=merge(boxes),
+            masks=merge(masks),
+            scores=merge(scores),
+            class_ids=merge(class_ids),
             names=names,
         )

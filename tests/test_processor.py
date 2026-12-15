@@ -82,3 +82,35 @@ def test_tokenizer_asset():
     tokens = tokenizer.encode("a white dog")
     assert tokens and tokens == tokenizer.encode("a white dog")
     assert tokens != tokenizer.encode("a black cat")
+
+
+def test_text_cache_reuses_only_text_embedding(processor):
+    processor.text_cache_size = 2
+    processor.model.training = False
+    first = processor.set_image(Image.new("RGB", (20, 12)))
+    a = processor.set_text_prompt("dog", first)
+    expected = {key: a[key].clone() for key in ("boxes", "masks", "scores")}
+    second = processor.set_image(Image.new("RGB", (20, 12)))
+    b = processor.set_text_prompt("dog", second)
+    for key, value in expected.items():
+        torch.testing.assert_close(b[key], value, rtol=0, atol=0)
+    assert processor.model.backbone.forward_text.call_count == 1
+    assert processor.model.backbone.forward_image.call_count == 2
+    assert processor.model.forward_grounding.call_count == 2
+    processor.set_text_prompt("cat", second)
+    processor.set_text_prompt("bird", second)
+    assert list(processor._text_cache) == ["cat", "bird"]
+    processor.set_text_prompt("dog", second)
+    assert processor.model.backbone.forward_text.call_count == 4
+    processor.clear_text_cache()
+    assert not processor._text_cache
+
+
+def test_training_mode_bypasses_cache(processor):
+    processor.text_cache_size = 2
+    processor.model.training = True
+    state = processor.set_image(Image.new("RGB", (20, 12)))
+    processor.set_text_prompt("dog", state)
+    processor.set_text_prompt("dog", state)
+    assert processor.model.backbone.forward_text.call_count == 2
+    assert not processor._text_cache
