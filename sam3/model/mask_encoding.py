@@ -1,13 +1,8 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates. All Rights Reserved
 
-"""Some utilities for RLE encoding that doesn't require downloading the masks to the cpu"""
-
-import numpy as np
 import torch
 from pycocotools import mask as mask_util
 
-
-@torch.no_grad()
 def rle_encode(orig_mask, return_areas=False):
     """Encodes a collection of masks in RLE format
 
@@ -79,44 +74,3 @@ def rle_encode(orig_mask, return_areas=False):
     return batch_rles
 
 
-def robust_rle_encode(masks):
-    """Encodes a collection of masks in RLE format. Uses the gpu version fist, falls back to the cpu version if it fails"""
-
-    assert masks.ndim == 3, "Mask must be of shape (N, H, W)"
-    assert masks.dtype == torch.bool, "Mask must have dtype=torch.bool"
-
-    try:
-        return rle_encode(masks)
-    except RuntimeError as _:
-        masks = masks.cpu().numpy()
-        rles = [
-            mask_util.encode(
-                np.array(mask[:, :, np.newaxis], dtype=np.uint8, order="F")
-            )[0]
-            for mask in masks
-        ]
-        for rle in rles:
-            rle["counts"] = rle["counts"].decode("utf-8")
-        return rles
-
-
-def ann_to_rle(segm, im_info):
-    """Convert annotation which can be polygons, uncompressed RLE to RLE.
-    Args:
-        ann (dict) : annotation object
-    Returns:
-        ann (rle)
-    """
-    h, w = im_info["height"], im_info["width"]
-    if isinstance(segm, list):
-        # polygon -- a single object might consist of multiple parts
-        # we merge all parts into one mask rle code
-        rles = mask_util.frPyObjects(segm, h, w)
-        rle = mask_util.merge(rles)
-    elif isinstance(segm["counts"], list):
-        # uncompressed RLE
-        rle = mask_util.frPyObjects(segm, h, w)
-    else:
-        # rle
-        rle = segm
-    return rle

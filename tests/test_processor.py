@@ -77,7 +77,7 @@ def test_box_round_trip():
 
 
 def test_tokenizer_asset():
-    path = Path(__file__).resolve().parents[1] / "assets" / "bpe_simple_vocab_16e6.txt.gz"
+    path = Path(__file__).resolve().parents[1] / "sam3" / "assets" / "bpe_simple_vocab_16e6.txt.gz"
     tokenizer = SimpleTokenizer(bpe_path=str(path))
     tokens = tokenizer.encode("a white dog")
     assert tokens and tokens == tokenizer.encode("a white dog")

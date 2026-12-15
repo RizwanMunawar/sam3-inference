@@ -36,10 +36,11 @@ jobs:
           python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e . pytest pytest-cov triton==3.3.0 pycocotools scipy einops 'opencv-python-headless<4.12'
           python -m pip check
+          python -c "import torch; import sam3"
       - name: Compile Python sources
         run: python -m compileall -q sam3 tests
       - name: Run inference regression tests
-        run: python -m pytest -ra --strict-markers --cov=sam3.api --cov=sam3.model.sam3_image_processor --cov-report=term-missing --cov-report=xml
+        run: python -m pytest -ra --strict-markers --cov=sam3/ --cov-report=term-missing --cov-report=xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
