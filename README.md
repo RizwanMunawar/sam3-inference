@@ -84,6 +84,23 @@ Overlapping predictions from different prompts are retained.
 This high-level API currently supports SAM 3 image inference; the original low-level
 interfaces remain available for advanced workflows.
 
+## Real image inference CI
+
+The checkpoint integration job uses official SAM3 weights and the repository's
+raw dog, apple and car images. Each image must produce at least one prediction
+above the configured confidence threshold, with valid boxes, nonempty masks,
+finite scores and an annotated image. The job also checks repeated dog inference.
+
+Download the `sam3-real-image-predictions` artifact from the GitHub Actions run
+to inspect input images, annotated predictions and JSON detection summaries.
+These are smoke/regression checks, not an annotated accuracy benchmark.
+
+Run the same test locally with an approved checkpoint:
+
+```bash
+SAM3_TEST_CHECKPOINT=/path/to/sam3.pt SAM3_TEST_OUTPUT_DIR=inference-results python -m pytest -v -ra -s integration/test_checkpoint.py
+```
+
 ## Inference on Image 🎉
 
 ![image-inference-readme-demo.jpg](/assets/image-inference-demo.jpg)

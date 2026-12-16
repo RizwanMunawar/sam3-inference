@@ -87,4 +87,13 @@ jobs:
       - name: Run real checkpoint inference
         env:
           HF_HUB_OFFLINE: "1"
-        run: python -m pytest -v -ra integration/test_checkpoint.py
+          SAM3_TEST_OUTPUT_DIR: inference-results
+        run: python -m pytest -v -ra -s integration/test_checkpoint.py
+      - name: Upload real inference predictions
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sam3-real-image-predictions
+          path: inference-results/
+          if-no-files-found: warn
+          retention-days: 14
