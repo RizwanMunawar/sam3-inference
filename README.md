@@ -95,11 +95,8 @@ Download the `sam3-real-image-predictions` artifact from the GitHub Actions run
 to inspect input images, annotated predictions and JSON detection summaries.
 These are smoke/regression checks, not an annotated accuracy benchmark.
 
-Run the same test locally with an approved checkpoint:
-
-```bash
-SAM3_TEST_CHECKPOINT=/path/to/sam3.pt SAM3_TEST_OUTPUT_DIR=inference-results python -m pytest -v -ra -s integration/test_checkpoint.py
-```
+The real inference checks are defined directly in `.github/workflows/inference-ci.yml`.
+Run the **Inference CI** workflow manually from the Actions tab to repeat them.
 
 ## Inference on Image 🎉
 
