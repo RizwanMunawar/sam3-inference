@@ -1,0 +1,188 @@
+name: Inference CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inference-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: CPU inference (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    env:
+      HF_HUB_OFFLINE: "1"
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[dev]" psutil scipy 'opencv-python-headless<4.12'
+          python -m pip check
+          python -c "import torch; import sam3; from sam3.model.sam3_video_predictor import Sam3VideoPredictorMultiGPU"
+      - name: Compile Python sources
+        run: python -m compileall -q sam3 tests
+      - name: Run inference regression tests
+        run: python -m pytest -ra --strict-markers --cov=sam3/ --cov-report=term-missing --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-python-${{ matrix.python }}
+          path: coverage.xml
+          if-no-files-found: ignore
+
+  checkpoint:
+    name: Real SAM3 checkpoint (CPU)
+    # Fork PRs cannot access repository secrets. Never use pull_request_target
+    # to run untrusted PR code with credentials.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[dev]"
+          python -m pip check
+      - name: Download official SAM3 checkpoint
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+          token = os.environ.get("HF_TOKEN")
+          if not token:
+              raise SystemExit("Set repository secret HF_TOKEN with approved access to facebook/sam3.")
+          path = hf_hub_download(repo_id="facebook/sam3", filename="sam3.pt", token=token)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"SAM3_TEST_CHECKPOINT={path}\n")
+          PY
+      - name: Run real checkpoint inference
+        env:
+          HF_HUB_OFFLINE: "1"
+          SAM3_TEST_OUTPUT_DIR: inference-results
+        run: |
+          python - <<'PY'
+          """Real checkpoint inference on repository images; no mocks or synthetic outputs."""
+          import json
+          import os
+          import time
+          from pathlib import Path
+          
+          import traceback
+          import torch
+          from PIL import Image, ImageChops
+          
+          from sam3 import SAM3
+          
+          ROOT = Path.cwd()
+          CONFIDENCE = 0.3
+          
+          
+          def check_image(model, filename, prompt):
+              source = ROOT / "assets" / "images" / filename
+              with Image.open(source) as image:
+                  raw = image.convert("RGB")
+              width, height = raw.size
+              started = time.perf_counter()
+              result = model.predict(source, prompts=prompt, conf=CONFIDENCE)
+              elapsed = time.perf_counter() - started
+              count = len(result)
+          
+              # Save evidence before assertions so a failed semantic check can be inspected.
+              artifact_dir = Path(os.environ.get("SAM3_TEST_OUTPUT_DIR", "inference-results"))
+              artifact_dir.mkdir(parents=True, exist_ok=True)
+              stem = source.stem
+              report = {
+                  "image": filename,
+                  "prompt": prompt,
+                  "confidence_threshold": CONFIDENCE,
+                  "detections": count,
+                  "labels": result.labels,
+                  "scores": result.scores.tolist(),
+                  "boxes_xyxy": result.boxes.tolist(),
+                  "inference_seconds": round(elapsed, 3),
+                  "device": "cpu",
+              }
+              (artifact_dir / f"{stem}.json").write_text(
+                  json.dumps(report, indent=2) + "\n", encoding="utf-8"
+              )
+              raw.save(artifact_dir / f"{stem}-input.png")
+              output = result.save(artifact_dir / f"{stem}-prediction.png")
+              print(f"{filename}: {count} {prompt} detections in {elapsed:.2f}s")
+          
+              assert count > 0, f"No {prompt} detected in {filename}"
+              assert result.boxes.shape == (count, 4)
+              assert result.masks.shape == (count, height, width)
+              assert result.scores.shape == (count,)
+              assert result.class_ids.shape == (count,)
+              assert result.masks.dtype == torch.bool
+              assert result.masks.flatten(1).any(dim=1).all(), "Empty predicted mask"
+              assert result.labels == [prompt] * count
+              for tensor in (result.boxes, result.masks, result.scores, result.class_ids):
+                  assert tensor.device.type == "cpu"
+              assert torch.isfinite(result.boxes).all()
+              assert torch.isfinite(result.scores).all()
+              assert ((result.scores > CONFIDENCE) & (result.scores <= 1)).all()
+              assert (result.boxes[:, 2:] > result.boxes[:, :2]).all()
+              with Image.open(output) as image:
+                  assert image.size == (width, height)
+                  assert ImageChops.difference(raw, image.convert("RGB")).getbbox() is not None
+          
+              # Preserve the existing repeat-inference regression for cached text embeddings.
+              if filename == "dogs.jpg":
+                  repeated = model.predict(source, prompts=prompt, conf=CONFIDENCE)
+                  torch.testing.assert_close(repeated.boxes, result.boxes)
+                  torch.testing.assert_close(repeated.scores, result.scores)
+                  torch.testing.assert_close(repeated.masks, result.masks, rtol=0, atol=0)
+          
+          
+          model = SAM3(os.environ["SAM3_TEST_CHECKPOINT"], device="cpu")
+          failures = []
+          for filename, prompt in [("dogs.jpg", "dog"), ("apples.jpg", "apple"), ("car.jpg", "car")]:
+              try:
+                  check_image(model, filename, prompt)
+                  print(f"PASS: {filename}", flush=True)
+              except Exception:
+                  failures.append(filename)
+                  traceback.print_exc()
+          
+          if failures:
+              raise SystemExit("Real inference failed: " + ", ".join(failures))
+          print("All 3 real image inference checks passed.", flush=True)
+          PY
+      - name: Upload real inference predictions
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sam3-real-image-predictions
+          path: inference-results/
+          if-no-files-found: warn
+          retention-days: 14
