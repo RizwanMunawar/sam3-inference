@@ -7,7 +7,7 @@ import pytest
 import torch
 from PIL import Image
 
-from sam3 import SAM3
+from sam3 import SAM3, Results
 
 
 @pytest.fixture
@@ -108,3 +108,38 @@ def test_missing_checkpoint(tmp_path):
 def test_missing_image(model, tmp_path):
     with pytest.raises(FileNotFoundError):
         model(tmp_path / "missing.png", "dog")
+
+
+def test_save_yolo_labels(tmp_path):
+    results = Results(
+        image=Image.new("RGB", (8, 6)),
+        boxes=torch.tensor([
+            [-2., 1., 6., 8.], [2., 0., 8., 6.],
+            [8., 0., 10., 2.], [float("nan"), 0., 2., 2.],
+        ]),
+        masks=torch.zeros((4, 6, 8), dtype=torch.bool),
+        scores=torch.ones(4),
+        class_ids=torch.tensor([0, 1, 1, 0]),
+        names=("dog", "cat"),
+    )
+    path = results.save_yolo(tmp_path / "labels" / "image.txt")
+    assert path.read_text().splitlines() == [
+        "0 0.375000 0.583333 0.750000 0.833333",
+        "1 0.625000 0.500000 0.750000 1.000000",
+    ]
+    results.save_yolo(path)
+    assert len(path.read_text().splitlines()) == 2
+
+
+def test_save_yolo_empty_predictions(model, tmp_path):
+    path = tmp_path / "labels.txt"
+    path.write_text("stale labels")
+    model.processor.set_text_prompt.side_effect = None
+    model.processor.set_text_prompt.return_value = {
+        "boxes": torch.empty((0, 4)),
+        "masks": torch.empty((0, 1, 6, 8), dtype=torch.bool),
+        "scores": torch.empty(0),
+    }
+    results = model(Image.new("RGB", (8, 6)), "dog")
+    assert results.save_yolo(path) == path
+    assert path.read_text() == ""

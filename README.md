@@ -154,7 +154,7 @@ results.save("predictions/dogs.png")
 
 ![SAM3 auto-annotation workflow](assets/sam3-autoannotate.png)
 
-Generate YOLO **object detection** labels for a folder of images using one or more prompts. Each output row contains a class ID followed by normalized center x, center y, width and height.
+Generate YOLO **object detection** labels using the built-in `save_yolo()` method, without OpenCV or manual box conversion.
 
 ```python
 from pathlib import Path
@@ -162,37 +162,18 @@ from sam3 import SAM3
 
 model = SAM3("sam3.pt")
 prompts = ["dog", "cat"]
-images_dir = Path("assets/images")
-labels_dir = Path("yolo_labels")
-labels_dir.mkdir(exist_ok=True)
 
-for source in sorted(images_dir.iterdir()):
-    if not source.is_file() or source.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
-        continue
-
-    results = model(source, prompts=prompts, conf=0.5)
-    w, h = results.image.size
-    lines = []
-
-    for box, class_id in zip(results.boxes.tolist(), results.class_ids.tolist()):
-        x1, y1, x2, y2 = box
-        x1, x2 = max(0, min(w, x1)), max(0, min(w, x2))
-        y1, y2 = max(0, min(h, y1)), max(0, min(h, y2))
-        if x2 <= x1 or y2 <= y1:
-            continue
-
-        cx, cy = (x1 + x2) / (2 * w), (y1 + y2) / (2 * h)
-        bw, bh = (x2 - x1) / w, (y2 - y1) / h
-        lines.append(f"{class_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-
-    (labels_dir / f"{source.stem}.txt").write_text(
-        "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
-    )
+for source in sorted(Path("assets/images").iterdir()):
+    if source.is_file() and source.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+        results = model(source, prompts=prompts, conf=0.5)
+        results.save_yolo(Path("yolo_labels") / f"{source.stem}.txt")
 ```
 
-The prompt order defines the dataset's class IDs (in this example, `dog=0` and `cat=1`). Review generated annotations before training a downstream detector. Use unique image stems to avoid annotation filename collisions. This example exports bounding boxes, not segmentation polygons.
+Each row contains the zero-based prompt ID and normalized center x, center y, width and height. The prompt order defines the class IDs (`dog=0` and `cat=1`). The exporter clips boxes to the image, skips invalid boxes, creates output directories, and writes an empty file when there are no detections. Existing label files are overwritten.
 
-The existing OpenCV-based `sam3.visualize.utils.draw_box_and_masks` and `save_yolo_annotations` helpers are also available with the `visualization` extra.
+Review generated annotations before training a downstream detector. Use unique image stems to avoid filename collisions. This example exports bounding boxes, not segmentation polygons.
+
+The existing OpenCV-based `sam3.visualize.utils.draw_box_and_masks` and `save_yolo_annotations` helpers remain available with the `visualization` extra.
 
 ## Video inference
 
@@ -256,7 +237,7 @@ from sam3.model.sam3_image_processor import Sam3Processor
 
 device = "cpu"
 model = build_sam3_image_model(checkpoint_path="sam3.pt", device=device)
-processor = Sam3Processor(model, device=device)
+processor = Sam3Processor(model)  # follows the model's device by default
 
 with Image.open("assets/images/dogs.jpg") as image:
     state = processor.set_image(image.convert("RGB"))
@@ -287,11 +268,11 @@ python -m pip install psutil scipy "opencv-python-headless<4.12"
 python -m pytest -ra
 ```
 
-The [Inference CI workflow](.github/workflows/inference-ci.yml) runs CPU regression tests on Python 3.11 and 3.12. It also runs a real SAM3 checkpoint smoke test on dog, apple and car images, validating boxes, masks, labels, scores, annotated output and repeated inference with cached text embeddings.
+The [Inference CI workflow](.github/workflows/inference-ci.yml) builds and installs a wheel and runs CPU regression tests against the installed package on Python 3.11 and 3.12. It also runs a real SAM3 checkpoint smoke test on dog, apple and car images, validating boxes, masks, labels, scores, annotated output, repeated inference with cached text embeddings, multi-prompt isolation, and YOLO detection export.
 
 The checkpoint job requires a repository secret named `HF_TOKEN` with approved access to `facebook/sam3`. Download the `sam3-real-image-predictions` artifact from the [GitHub Actions runs](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml) to inspect input images, predictions and JSON results.
 
-These are regression and smoke tests, not an annotated accuracy benchmark. CUDA execution, native video tracking, full video and annotation workflows, and SAM3.1 still need end-to-end regression coverage.
+These are regression and smoke tests, not an annotated accuracy benchmark. CUDA execution, native video tracking, end-to-end video processing, and SAM3.1 still need end-to-end regression coverage.
 
 ## License and references
 

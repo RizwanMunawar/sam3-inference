@@ -27,7 +27,7 @@ def get_color(i):
 
 def save_yolo_annotations(boxes, imgw, imgh, class_id, filename):
     """
-    Convert bounding boxes to YOLO format and append if file exists, otherwise create new.
+    Convert bounding boxes to YOLO format and overwrite the output label file.
 
     Parameters:
     - boxes: list of tuples [(x1, y1, x2, y2), ...] in pixel coordinates
@@ -47,7 +47,7 @@ def save_yolo_annotations(boxes, imgw, imgh, class_id, filename):
 
     # create annotation file
     with open(filename, "w") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write("\n".join(lines) + ("\n" if lines else ""))
 
     print(f"Saved {len(boxes)} annotations to {filename}")
 
@@ -81,6 +81,10 @@ def draw_box_and_masks(img_cv,
         filename: YOLO annotation TXT output filename
         class_id: Class_ID for YOLO.
     """
+    if save_yolo:
+        h, w = img_cv.shape[:2]
+        save_yolo_annotations(results["boxes"], w, h, class_id, filename=filename)
+
     if not show_boxes and not show_masks:
         return img_cv
 
@@ -124,9 +128,9 @@ def draw_box_and_masks(img_cv,
             cv2.rectangle(result, (x1, y1), (x2, y2), color, max (1, (line_width-2)))  # bbox plotting
 
             if show_label:
-                label = f"{label}:{prob:.2f}" if show_conf else f"{label}"
+                text_label = f"{label}:{prob:.2f}" if show_conf else f"{label}"
 
-                (text_w, text_h), baseline = cv2.getTextSize(label,
+                (text_w, text_h), baseline = cv2.getTextSize(text_label,
                                                              cv2.FONT_HERSHEY_SIMPLEX,
                                                              font_scale,
                                                              text_thickness)
@@ -143,12 +147,8 @@ def draw_box_and_masks(img_cv,
                               color, -1)
 
                 # Draw label text
-                cv2.putText(result, label, (label_x + padding, label_y),
+                cv2.putText(result, text_label, (label_x + padding, label_y),
                             cv2.FONT_HERSHEY_SIMPLEX, font_scale,
                             (255, 255, 255), text_thickness, cv2.LINE_AA)
-
-    # save YOLO annotations
-    if save_yolo:
-        save_yolo_annotations(results["boxes"], w, h, class_id, filename=filename)
 
     return result
