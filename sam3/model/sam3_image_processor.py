@@ -1,4 +1,5 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates. All Rights Reserved
+from collections import OrderedDict
 from typing import Dict, List
 
 import numpy as np
@@ -14,8 +15,12 @@ from torchvision.transforms import v2
 class Sam3Processor:
     """ """
 
-    def __init__(self, model, resolution=1008, device="cuda", confidence_threshold=0.5):
+    def __init__(self, model, resolution=1008, device="cuda", confidence_threshold=0.5, text_cache_size=0):
+        if not isinstance(text_cache_size, int) or text_cache_size < 0:
+            raise ValueError("text_cache_size must be a non-negative integer")
         self.model = model
+        self.text_cache_size = text_cache_size
+        self._text_cache = OrderedDict()
         self.resolution = resolution
         self.device = device
         self.transform = v2.Compose(
@@ -116,13 +121,33 @@ class Sam3Processor:
         if "backbone_out" not in state:
             raise ValueError("You must call set_image before set_text_prompt")
 
-        text_outputs = self.model.backbone.forward_text([prompt], device=self.device)
+        text_outputs = self._encode_text(prompt)
         # will erase the previous text prompt if any
         state["backbone_out"].update(text_outputs)
         if "geometric_prompt" not in state:
             state["geometric_prompt"] = self.model._get_dummy_prompt()
 
         return self._forward_grounding(state)
+
+    def clear_text_cache(self):
+        """Clear cached text embeddings after changing model weights or precision."""
+        self._text_cache.clear()
+
+    def _encode_text(self, prompt):
+        # Only reuse embeddings for an eval-mode model with a fixed device/dtype.
+        # Autocast changes numerical behavior, so bypass the cache in that mode.
+        device_type = torch.device(self.device).type
+        if (not self.text_cache_size or self.model.training
+                or torch.is_autocast_enabled(device_type)):
+            return self.model.backbone.forward_text([prompt], device=self.device)
+        if prompt in self._text_cache:
+            self._text_cache.move_to_end(prompt)
+            return self._text_cache[prompt]
+        outputs = self.model.backbone.forward_text([prompt], device=self.device)
+        self._text_cache[prompt] = outputs
+        if len(self._text_cache) > self.text_cache_size:
+            self._text_cache.popitem(last=False)
+        return outputs
 
     @torch.inference_mode()
     def add_geometric_prompt(self, box: List, label: bool, state: Dict):
@@ -205,7 +230,7 @@ class Sam3Processor:
 
         img_h = state["original_height"]
         img_w = state["original_width"]
-        scale_fct = torch.tensor([img_w, img_h, img_w, img_h]).to(self.device)
+        scale_fct = torch.tensor([img_w, img_h, img_w, img_h], device=boxes.device)
         boxes = boxes * scale_fct[None, :]
 
         out_masks = interpolate(

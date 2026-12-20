@@ -12,7 +12,7 @@ from sam3.model.sam3_tracker_utils import get_1d_sine_pe, select_closest_cond_fr
 from sam3.sam.mask_decoder import MaskDecoder, MLP
 from sam3.sam.prompt_encoder import PromptEncoder
 from sam3.sam.transformer import TwoWayTransformer
-from sam3.train.data.collator import BatchedDatapoint
+from sam3.model.data_misc import BatchedDatapoint
 
 try:
     from timm.layers import trunc_normal_
@@ -165,7 +165,7 @@ class Sam3TrackerBase(torch.nn.Module):
 
         t_diff_max = max_abs_pos - 1 if max_abs_pos is not None else 1
         pos_enc = (
-            torch.tensor(rel_pos_list).pin_memory().to(device=device, non_blocking=True)
+            torch.tensor(rel_pos_list, device=device)
             / t_diff_max
         )
         tpos_dim = self.hidden_dim

@@ -59,3 +59,52 @@ def test_invalid_prompts(model, prompts):
 def test_invalid_confidence(model):
     with pytest.raises(ValueError):
         model.predict(Image.new("RGB", (8, 6)), "dog", conf=1.1)
+
+
+@pytest.mark.parametrize("mode", ["L", "RGBA", "RGB"])
+def test_file_and_pil_sources(model, tmp_path, mode):
+    image = Image.new(mode, (8, 6))
+    path = tmp_path / "source.png"
+    image.save(path)
+    for source in (image, path, str(path)):
+        result = model(source, " dog ", conf=0.0)
+        assert result.names == ("dog",)
+        assert result.image.mode == "RGB"
+        assert all(t.device.type == "cpu" for t in (result.boxes, result.masks, result.scores, result.class_ids))
+        model.processor.set_confidence_threshold.assert_called_with(0.0)
+
+
+@pytest.mark.parametrize("source", [np.zeros((6, 8)), np.zeros((6, 8, 4), dtype=np.uint8), np.zeros((6, 8, 3)), 42])
+def test_invalid_source(model, source):
+    with pytest.raises((TypeError, ValueError)):
+        model(source, "dog")
+    model.processor.set_image.assert_not_called()
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.1, float("nan")])
+def test_confidence_bounds(model, confidence):
+    with pytest.raises(ValueError):
+        model(Image.new("RGB", (8, 6)), "dog", conf=confidence)
+
+
+def test_plot_does_not_mutate_image(model, tmp_path):
+    result = model(Image.new("RGB", (8, 6)), "dog")
+    original = result.image.tobytes()
+    assert result.plot(show_boxes=False, show_masks=False).tobytes() == original
+    assert result.plot(show_boxes=False, alpha=1).tobytes() != original
+    assert result.image.tobytes() == original
+    with pytest.raises(ValueError):
+        result.plot(alpha=-1)
+    saved = result.save(tmp_path / "nested" / "result.png")
+    with Image.open(saved) as output:
+        assert output.size == (8, 6)
+
+
+def test_missing_checkpoint(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        SAM3(tmp_path / "missing.pt", device="cpu")
+
+
+def test_missing_image(model, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        model(tmp_path / "missing.png", "dog")
