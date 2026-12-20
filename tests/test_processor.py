@@ -1,8 +1,10 @@
 """Exercise actual preprocessing and postprocessing without gated weights."""
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
+import sam3
 from PIL import Image
 
 from sam3.model.sam3_image_processor import Sam3Processor
@@ -77,7 +79,7 @@ def test_box_round_trip():
 
 
 def test_tokenizer_asset():
-    path = Path(__file__).resolve().parents[1] / "sam3" / "assets" / "bpe_simple_vocab_16e6.txt.gz"
+    path = Path(sam3.__file__).resolve().parent / "assets" / "bpe_simple_vocab_16e6.txt.gz"
     tokenizer = SimpleTokenizer(bpe_path=str(path))
     tokens = tokenizer.encode("a white dog")
     assert tokens and tokens == tokenizer.encode("a white dog")
@@ -126,3 +128,23 @@ def test_position_encoding_cpu_precompute():
     assert result.shape == (2, 16, 16, 16)
     fresh = PositionEmbeddingSine(16)(x)
     torch.testing.assert_close(result, fresh, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("image", [
+    np.zeros((12, 20, 3), dtype=np.uint8),
+    torch.zeros((3, 12, 20), dtype=torch.uint8),
+    Image.new("RGBA", (20, 12)),
+])
+def test_low_level_source_dimensions(processor, image):
+    state = processor.set_image(image)
+    assert (state["original_width"], state["original_height"]) == (20, 12)
+    predictions = processor.set_text_prompt("dog", state)
+    torch.testing.assert_close(predictions["boxes"], torch.tensor([[5., 3., 15., 9.]]))
+    assert predictions["masks"].shape == (1, 1, 12, 20)
+
+
+def test_processor_default_device_matches_model():
+    model = torch.nn.Linear(1, 1).cpu()
+    processor = Sam3Processor(model, resolution=16)
+    assert torch.device(processor.device).type == "cpu"
+    assert processor.find_stage.img_ids.device.type == "cpu"
