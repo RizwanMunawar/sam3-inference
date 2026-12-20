@@ -34,13 +34,30 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e ".[dev]" psutil scipy 'opencv-python-headless<4.12'
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install dist/*.whl
           python -m pip check
-          python -c "import torch; import sam3; from sam3.model.sam3_video_predictor import Sam3VideoPredictorMultiGPU"
+          python -I - <<'PY'
+          from pathlib import Path
+          import sam3
+          from sam3.model.tokenizer_ve import SimpleTokenizer
+
+          package = Path(sam3.__file__).resolve().parent
+          assert Path.cwd().resolve() not in package.parents
+          vocab = package / "assets" / "bpe_simple_vocab_16e6.txt.gz"
+          assert vocab.is_file(), "Tokenizer asset missing from wheel"
+          assert SimpleTokenizer(bpe_path=str(vocab)).encode("dog")
+          PY
+          wheel=$(echo dist/*.whl)
+          python -m pip install "${wheel}[dev]" psutil scipy 'opencv-python-headless<4.12'
+          python -m pip check
+          python -I -c "import torch; import sam3; from sam3.model.sam3_video_predictor import Sam3VideoPredictorMultiGPU"
       - name: Compile Python sources
         run: python -m compileall -q sam3 tests
       - name: Run inference regression tests
-        run: python -m pytest -ra --strict-markers --cov=sam3/ --cov-report=term-missing --cov-report=xml
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I -m pytest "$GITHUB_WORKSPACE/tests" --import-mode=importlib -ra --strict-markers --cov=sam3 --cov-report=term-missing --cov-report="xml:$GITHUB_WORKSPACE/coverage.xml"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,7 +85,8 @@ jobs:
       - name: Install CPU dependencies
         run: |
           python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e ".[dev]"
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install dist/*.whl
           python -m pip check
       - name: Download official SAM3 checkpoint
         env:
@@ -89,7 +107,7 @@ jobs:
           HF_HUB_OFFLINE: "1"
           SAM3_TEST_OUTPUT_DIR: inference-results
         run: |
-          python - <<'PY'
+          python -I - <<'PY'
           """Real checkpoint inference on repository images; no mocks or synthetic outputs."""
           import json
           import os
@@ -162,6 +180,30 @@ jobs:
                   torch.testing.assert_close(repeated.boxes, result.boxes)
                   torch.testing.assert_close(repeated.scores, result.scores)
                   torch.testing.assert_close(repeated.masks, result.masks, rtol=0, atol=0)
+
+                  # Check that adding another text prompt preserves each prompt's
+                  # independently computed predictions and prompt-order class IDs.
+                  other_prompt = "white dog"
+                  multi = model.predict(source, prompts=[prompt, other_prompt], conf=CONFIDENCE)
+                  other = model.predict(source, prompts=other_prompt, conf=CONFIDENCE)
+                  assert multi.names == (prompt, other_prompt)
+                  assert len(multi) == len(result) + len(other)
+                  assert multi.labels == result.labels + other.labels
+                  for class_id, single in enumerate((result, other)):
+                      keep = multi.class_ids == class_id
+                      assert keep.sum().item() == len(single)
+                      torch.testing.assert_close(multi.boxes[keep], single.boxes)
+                      torch.testing.assert_close(multi.scores[keep], single.scores)
+                      torch.testing.assert_close(multi.masks[keep], single.masks, rtol=0, atol=0)
+
+                  labels = multi.save_yolo(artifact_dir / f"{stem}-multi-prompt.txt")
+                  lines = labels.read_text().splitlines()
+                  assert lines, "No YOLO labels exported"
+                  for line in lines:
+                      class_id, cx, cy, bw, bh = line.split()
+                      assert int(class_id) in (0, 1)
+                      assert all(0 <= float(value) <= 1 for value in (cx, cy, bw, bh))
+                      assert float(bw) > 0 and float(bh) > 0
           
           
           model = SAM3(os.environ["SAM3_TEST_CHECKPOINT"], device="cpu")

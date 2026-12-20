@@ -1,6 +1,7 @@
 """User-friendly image inference on top of the SAM 3 processor."""
 
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Sequence, Union
 
@@ -66,6 +67,31 @@ class Results:
         path = Path(filename)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.plot(**kwargs).save(path)
+        return path
+
+    def save_yolo(self, filename="sam3_results.txt"):
+        """Write YOLO detection annotations and return the output path.
+
+        Each row contains the zero-based prompt ID and normalized XYWH.
+        Clip boxes to the image and skip non-finite or degenerate boxes.
+        An image with no detections produces an empty label file.
+        """
+        path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        width, height = self.image.size
+        lines = []
+        for box, class_id in zip(self.boxes.tolist(), self.class_ids.tolist()):
+            if not all(isfinite(value) for value in box):
+                continue
+            x1, y1, x2, y2 = box
+            x1, x2 = max(0, min(width, x1)), max(0, min(width, x2))
+            y1, y2 = max(0, min(height, y1)), max(0, min(height, y2))
+            if x2 <= x1 or y2 <= y1:
+                continue
+            cx, cy = (x1 + x2) / (2 * width), (y1 + y2) / (2 * height)
+            bw, bh = (x2 - x1) / width, (y2 - y1) / height
+            lines.append(f"{class_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
+        path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         return path
 
 

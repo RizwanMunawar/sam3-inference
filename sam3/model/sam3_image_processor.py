@@ -15,13 +15,16 @@ from torchvision.transforms import v2
 class Sam3Processor:
     """ """
 
-    def __init__(self, model, resolution=1008, device="cuda", confidence_threshold=0.5, text_cache_size=0):
+    def __init__(self, model, resolution=1008, device=None, confidence_threshold=0.5, text_cache_size=0):
         if not isinstance(text_cache_size, int) or text_cache_size < 0:
             raise ValueError("text_cache_size must be a non-negative integer")
         self.model = model
         self.text_cache_size = text_cache_size
         self._text_cache = OrderedDict()
         self.resolution = resolution
+        if device is None:
+            parameter = next(model.parameters(), None)
+            device = parameter.device if parameter is not None else torch.device("cpu")
         self.device = device
         self.transform = v2.Compose(
             [
@@ -50,14 +53,17 @@ class Sam3Processor:
             state = {}
 
         if isinstance(image, PIL.Image.Image):
-            width, height = image.size
-        elif isinstance(image, (torch.Tensor, np.ndarray)):
-            height, width = image.shape[-2:]
-        else:
-            raise ValueError("Image must be a PIL image or a tensor")
+            image = image.convert("RGB")
+        elif not isinstance(image, (torch.Tensor, np.ndarray)):
+            raise ValueError("Image must be a PIL image, NumPy array, or tensor")
 
-        image = v2.functional.to_image(image).to(self.device)
-        image = self.transform(image).unsqueeze(0)
+        # torchvision converts HWC NumPy images and PIL images to CHW tensors.
+        # Read the original dimensions after conversion, before resizing.
+        image = v2.functional.to_image(image)
+        if image.ndim != 3 or image.shape[0] != 3:
+            raise ValueError("Image must have three RGB channels")
+        height, width = image.shape[-2:]
+        image = self.transform(image.to(self.device)).unsqueeze(0)
 
         state["original_height"] = height
         state["original_width"] = width
