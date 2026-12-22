@@ -143,3 +143,17 @@ def test_save_yolo_empty_predictions(model, tmp_path):
     results = model(Image.new("RGB", (8, 6)), "dog")
     assert results.save_yolo(path) == path
     assert path.read_text() == ""
+
+
+
+def test_speed_options_propagate_to_builder_and_processor(monkeypatch):
+    builder = Mock()
+    processor = Mock()
+    monkeypatch.setattr("sam3.api.build_sam3_image_model", builder)
+    monkeypatch.setattr("sam3.api.Sam3Processor", processor)
+    SAM3(device="cpu", imgsz=672, backbone_precision="bf16")
+    assert builder.call_args.kwargs["resolution"] == 672
+    assert processor.call_args.kwargs["resolution"] == 672
+    assert processor.call_args.kwargs["backbone_precision"] == "bf16"
+    with pytest.raises(ValueError, match="imgsz"):
+        SAM3(device="cpu", imgsz=640)
