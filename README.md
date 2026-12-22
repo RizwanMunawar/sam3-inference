@@ -175,56 +175,43 @@ Review generated annotations before training a downstream detector. Use unique i
 
 The existing OpenCV-based `sam3.visualize.utils.draw_box_and_masks` and `save_yolo_annotations` helpers remain available with the `visualization` extra.
 
-## Video inference
+## Native video tracking
 
-Install video dependencies first:
+Install the video dependencies and use a CUDA-enabled PyTorch installation:
 
 ```bash
 python -m pip install -e ".[video]"
 ```
 
-Process video frames independently using the same image model:
+Load the native video model, apply a text prompt once, and propagate masks across the whole video.
 
 ```python
-import cv2
-import numpy as np
-from sam3 import SAM3
+from sam3 import SAM3Video
 
-model = SAM3("sam3.pt")
-cap = cv2.VideoCapture("input.mp4")
-if not cap.isOpened():
-    cap.release()
-    raise RuntimeError("Could not open input video")
+model = SAM3Video("sam3.pt")
 
-fps = cap.get(cv2.CAP_PROP_FPS)
-width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-writer = cv2.VideoWriter(
-    "output.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
-)
-if not writer.isOpened():
-    cap.release()
-    writer.release()
-    raise RuntimeError("Could not open output video writer")
-
-try:
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = model(rgb, prompts="dog", conf=0.5)
-        annotated = np.asarray(results.plot())
-        writer.write(cv2.cvtColor(annotated, cv2.COLOR_RGB2BGR))
-finally:
-    cap.release()
-    writer.release()
+for result in model.track("input.mp4", prompts="person"):
+    print(result.frame_index)
+    print(result.track_ids)
+    print(result.boxes)
+    print(result.masks.shape)
+    print(result.scores)
 ```
 
-This is frame-by-frame segmentation, not object tracking: it does not maintain identities or temporal state or copy the audio track. The high-level `SAM3` API accepts images, not a video filename.
+Each result contains pixel XYXY boxes, boolean masks of shape (N, H, W), initial detection confidence scores and native tracking IDs. IDs persist across frames within the same session, but may change if tracking is lost.
 
-The original low-level native video predictor remains available in `sam3.model_builder` for advanced tracking workflows, but requires CUDA and is not covered by the real-checkpoint CPU integration test.
+Save an annotated video with masks, bounding boxes and track IDs:
+
+```python
+from sam3 import SAM3Video
+
+model = SAM3Video("sam3.pt")
+model.save_video("input.mp4", prompts="person", filename="output.mp4")
+```
+
+The native tracker uses temporal memory, not independent image predictions. Use one text prompt per session; adding another semantic prompt resets native tracking state. Video tracking uses one NVIDIA CUDA GPU and may require substantial GPU memory for long videos. MP4 output preserves frame size and FPS, but not audio. Exhaust the result iterator or call its close() method before starting another video.
+
+The image-only SAM3 API remains unchanged.
 
 ## Advanced prompt-based inference
 
@@ -272,7 +259,7 @@ The [Inference CI workflow](.github/workflows/inference-ci.yml) builds and insta
 
 The checkpoint job requires a repository secret named `HF_TOKEN` with approved access to `facebook/sam3`. Download the `sam3-real-image-predictions` artifact from the [GitHub Actions runs](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml) to inspect input images, predictions and JSON results.
 
-These are regression and smoke tests, not an annotated accuracy benchmark. CUDA execution, native video tracking, end-to-end video processing, and SAM3.1 still need end-to-end regression coverage.
+These are regression and smoke tests, not an annotated accuracy benchmark. CUDA execution, real-checkpoint native video tracking, and SAM3.1 still need end-to-end regression coverage. The video API has separate mock-based regression tests.
 
 ## License and references
 
