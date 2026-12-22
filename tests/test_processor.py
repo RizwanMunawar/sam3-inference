@@ -148,3 +148,56 @@ def test_processor_default_device_matches_model():
     processor = Sam3Processor(model, resolution=16)
     assert torch.device(processor.device).type == "cpu"
     assert processor.find_stage.img_ids.device.type == "cpu"
+
+
+
+def test_mixed_precision_backbone_returns_float32_features(processor):
+    processor.backbone_precision = "bf16"
+
+    def forward_image(image):
+        assert torch.is_autocast_enabled("cpu")
+        return {"image_features": torch.ones(1, dtype=torch.bfloat16),
+                "nested": [torch.ones(1, dtype=torch.bfloat16), torch.ones(1, dtype=torch.bool)]}
+
+    processor.model.backbone.forward_image.side_effect = forward_image
+    state = processor.set_image(Image.new("RGB", (20, 12)))
+    assert state["backbone_out"]["image_features"].dtype == torch.float32
+    assert state["backbone_out"]["nested"][0].dtype == torch.float32
+    assert state["backbone_out"]["nested"][1].dtype == torch.bool
+    assert not torch.is_autocast_enabled("cpu")
+    predictions = processor.set_text_prompt("dog", state)
+    assert predictions["masks"].shape == (1, 1, 12, 20)
+
+
+def test_fp16_rejected_on_cpu(processor):
+    with pytest.raises(ValueError, match="requires CUDA"):
+        Sam3Processor(processor.model, resolution=16, device="cpu", backbone_precision="fp16")
+
+
+def test_reduced_resolution_checkpoint_regenerates_rope(tmp_path):
+    from sam3.model_builder import _load_checkpoint
+    from sam3.model.vitdet import ViT
+
+    class TinyModel(torch.nn.Module):
+        inst_interactive_predictor = None
+
+        def __init__(self, size):
+            super().__init__()
+            self.backbone = ViT(
+                img_size=size, pretrain_img_size=28, patch_size=14,
+                embed_dim=32, depth=1, num_heads=2, global_att_blocks=(0,),
+                window_size=2, rel_pos_blocks=(), use_rope=True, use_interp_rope=True,
+                pretrain_use_cls_token=False, retain_cls_token=False,
+            )
+
+    original = TinyModel(56)
+    smaller = TinyModel(28).eval()
+    key = next(k for k in smaller.state_dict() if k.endswith(".freqs_cis"))
+    expected = smaller.state_dict()[key].clone()
+    checkpoint = tmp_path / "tiny.pt"
+    torch.save({"model": {"detector." + k: v for k, v in original.state_dict().items()}}, checkpoint)
+    _load_checkpoint(smaller, checkpoint, resolution=672)
+    torch.testing.assert_close(smaller.state_dict()[key], expected)
+    with torch.inference_mode():
+        features = smaller.backbone(torch.zeros(1, 3, 28, 28))
+    assert features[-1].shape[-2:] == (2, 2)
