@@ -220,6 +220,16 @@ jobs:
               raise SystemExit("Real inference failed: " + ", ".join(failures))
           print("All 3 real image inference checks passed.", flush=True)
           PY
+      - name: Compare full and reduced-resolution CPU inference
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p inference-results
+          python -I benchmarks/image_inference.py --weights "$SAM3_TEST_CHECKPOINT" \
+            --device cpu --source assets/images/dogs.jpg --prompt dog --conf 0.3 \
+            --warmup 1 --repeats 2 --preset 1008:fp32 --preset 672:fp32 \
+            | tee inference-results/cpu-speed-comparison.txt
       - name: Upload real inference predictions
         uses: actions/upload-artifact@v4
         if: always()
