@@ -1,39 +1,13 @@
 # SAM3 Inference
 
-![Python 3.11 | 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue?logo=python&logoColor=white)
-![PyTorch 2.7](https://img.shields.io/badge/PyTorch-2.7-EE4B2B?logo=pytorch&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue?logo=python&logoColor=white)
 [![Inference CI](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml)
-[![SAM3 weights](https://img.shields.io/badge/Hugging%20Face-SAM3-yellow)](https://huggingface.co/facebook/sam3)
 
-A lightweight, inference-focused implementation of [Meta's Segment Anything 3 (SAM 3)](https://github.com/facebookresearch/sam3). Detect and segment objects in images using text prompts, without custom model training.
-
-![Prompt-based SAM3 image inference](assets/image-inference-demo.jpg)
-
-## Features
-
-- Single or multiple text prompts per image.
-- Bounding boxes, instance masks, confidence scores and class labels.
-- Automatic CUDA or CPU device selection for image inference.
-- Built-in visualization and image saving.
-- YOLO detection annotation generation and frame-by-frame video inference.
-- Advanced geometric prompts through the low-level image processor.
-
-This repository focuses on inference. Training, evaluation and agent workflows are not included; use the [official SAM3 repository](https://github.com/facebookresearch/sam3) for those workflows.
+Use [SAM 3](https://github.com/facebookresearch/sam3) to find and segment objects with text prompts. No custom training is needed.
 
 ## Installation
 
-Use Python **3.11 or 3.12**. PyTorch 2.7.0 and torchvision 0.22.0 are the versions used in CPU CI.
-
-Create and activate an environment:
-
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-```
-
-On Windows, activate with `.venv\Scripts\activate` (Command Prompt) or `.venv\Scripts\Activate.ps1` (PowerShell).
-
-Install PyTorch and torchvision for your device using **one** of the following options:
+Use Python 3.11 or 3.12. Install PyTorch for your device first.
 
 **CPU:**
 
@@ -41,15 +15,13 @@ Install PyTorch and torchvision for your device using **one** of the following o
 python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
-**NVIDIA GPU (CUDA 12.6 wheels):**
+**NVIDIA GPU (CUDA 12.6):**
 
 ```bash
 python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-The GPU option requires a compatible NVIDIA GPU and driver. For other platforms or CUDA versions, see the [PyTorch installation guide](https://pytorch.org/get-started/locally/).
-
-Clone and install the repository:
+For other devices, see the [PyTorch guide](https://pytorch.org/get-started/locally/).
 
 ```bash
 git clone https://github.com/RizwanMunawar/sam3-inference.git
@@ -57,104 +29,140 @@ cd sam3-inference
 python -m pip install -e .
 ```
 
-Optional dependencies:
+**Weights:** Request access to [facebook/sam3](https://huggingface.co/facebook/sam3) and download the official `sam3.pt` checkpoint to the repository directory. Or authenticate with Hugging Face and call `SAM3()` to download the default weights. The examples below use the local checkpoint.
 
-| Extra | Purpose | Installation |
-| --- | --- | --- |
-| `video` | OpenCV and additional video utilities | `python -m pip install -e ".[video]"` |
-| `visualization` | Additional visualization utilities, including the legacy OpenCV helper | `python -m pip install -e ".[visualization]"` |
-| `dev` | Regression tests and coverage | `python -m pip install -e ".[dev]"` |
+## Python examples
 
-The high-level image API uses Pillow and does not require OpenCV.
+Run these examples from the repository root. Sample images are in [assets/images](assets/images).
 
-## Model weights
-
-Request access to [facebook/sam3](https://huggingface.co/facebook/sam3) on Hugging Face, then download the official `sam3.pt` checkpoint to your working directory.
-
-Alternatively, after access has been approved, authenticate with Hugging Face:
-
-```bash
-python -c "from huggingface_hub import login; login()"
-```
-
-Then use `SAM3()` to download the default SAM3 checkpoint automatically. `SAM3("sam3.pt")` uses a local checkpoint instead.
-
-The real-checkpoint CI currently verifies **SAM3**. [SAM3.1 weights](https://huggingface.co/facebook/sam3.1) are available separately, but SAM3.1 compatibility is not established by this regression suite.
-
-## Quick start
+### 1. Segment objects in an image
 
 ```python
 from sam3 import SAM3
 
 model = SAM3("sam3.pt")
 results = model.predict("assets/images/dogs.jpg", prompts="dog")
-results.save("output.jpg")
+
+print(f"Found {len(results)} dogs")
+results.save("outputs/dogs.jpg")
 ```
 
-The same model can be reused for any number of images and prompts.
+### 2. Detect multiple classes
 
-### Multiple text prompts
+Each prompt gets its own class ID, starting at zero.
 
 ```python
+from sam3 import SAM3
+
+model = SAM3("sam3.pt")
 results = model.predict(
-    "assets/images/dogs.jpg",
-    prompts=["white dog", "black dog"],
+    "assets/images/zoo.jpg",
+    prompts=["zebra", "giraffe"],
     conf=0.5,
 )
-results.show()
+
+for label, score in zip(results.labels, results.scores.tolist()):
+    print(f"{label}: {score:.2f}")
+
+results.save("outputs/zoo.jpg")
 ```
 
-Each prompt is evaluated separately using the same image embedding. Class IDs follow the order of the prompts, and overlapping predictions from different prompts are retained.
+### 3. Read boxes, masks, and scores
 
-### Input and inference options
-
-| Option | Description |
-| --- | --- |
-| `source` | Local image path, PIL image, or uint8 RGB NumPy array of shape `(H, W, 3)`. |
-| `prompts` | A nonempty text prompt or a sequence of unique, nonempty text prompts. |
-| `conf` | Confidence threshold from 0 to 1 (default: 0.5). |
-| `device` | Set at model initialization. Automatically selects CUDA when available, otherwise CPU. |
-| `text_cache_size` | Number of reusable text embeddings cached by the model (default: 16; 0 disables caching). |
-
-To explicitly run on CPU:
+Boxes use pixel coordinates `(x1, y1, x2, y2)`. Masks contain True or False values for each pixel.
 
 ```python
-model = SAM3("sam3.pt", device="cpu")
+from sam3 import SAM3
+
+model = SAM3("sam3.pt")
+results = model("assets/images/car.jpg", prompts="car")
+
+for box, mask, score in zip(results.boxes, results.masks, results.scores):
+    print("Box:", box.tolist())
+    print("Mask pixels:", int(mask.sum().item()))
+    print("Score:", float(score))
 ```
 
-For CUDA, use `device="cuda"` with a compatible PyTorch installation.
-
-### Working with results
+### 4. Save each mask as an image
 
 ```python
-results = model("assets/images/dogs.jpg", prompts=["white dog", "black dog"])
+from pathlib import Path
+from PIL import Image
+from sam3 import SAM3
 
-print(results.boxes)
-print(results.scores)
-print(results.labels)
-print(len(results))
+model = SAM3("sam3.pt")
+results = model("assets/images/apples.jpg", prompts="apple")
 
-image = results.plot(show_boxes=True, show_masks=True, show_conf=True, alpha=0.35)
-results.save("predictions/dogs.png")
+output_dir = Path("outputs/masks")
+output_dir.mkdir(parents=True, exist_ok=True)
+
+for i, mask in enumerate(results.masks):
+    image = Image.fromarray(mask.numpy().astype("uint8") * 255)
+    image.save(output_dir / f"apple_{i}.png")
 ```
 
-| Attribute | Description |
-| --- | --- |
-| `boxes` | CPU tensor of shape `(N, 4)` in pixel XYXY coordinates. |
-| `masks` | Boolean CPU tensor of shape `(N, H, W)`. |
-| `scores` | CPU tensor of shape `(N,)` containing confidence scores. |
-| `class_ids` | CPU tensor of shape `(N,)` containing zero-based prompt indices. |
-| `names` | Tuple of prompt names, in input order. |
-| `labels` | List containing the prompt name for each detection. |
-| `image` | Original RGB PIL image. |
+### 5. Show masks or bounding boxes
 
-`plot()` returns an annotated PIL image without modifying the source, `show()` opens the local image viewer, and `save()` writes an annotated image and returns its path. Here, `N` is the number of detections, and `H` and `W` are the original image dimensions.
+```python
+from sam3 import SAM3
 
-## Auto-annotation in YOLO format
+model = SAM3("sam3.pt")
+results = model("assets/images/birds.jpg", prompts="bird")
 
-![SAM3 auto-annotation workflow](assets/sam3-autoannotate.png)
+results.save(
+    "outputs/birds_masks.png",
+    show_boxes=False,
+    show_masks=True,
+    alpha=0.5,
+)
+results.save(
+    "outputs/birds_boxes.png",
+    show_boxes=True,
+    show_masks=False,
+    show_conf=True,
+)
+```
 
-Generate YOLO **object detection** labels using the built-in `save_yolo()` method, without OpenCV or manual box conversion.
+Use `results.show()` to view the annotated image on your computer. `results.plot()` returns an annotated PIL image.
+
+### 6. Use PIL or NumPy images
+
+NumPy images must be RGB with `uint8` values and shape `(H, W, 3)`.
+
+```python
+import numpy as np
+from PIL import Image
+from sam3 import SAM3
+
+model = SAM3("sam3.pt")
+image = Image.open("assets/images/dogs.jpg").convert("RGB")
+
+pil_results = model(image, prompts="dog")
+array_results = model(np.asarray(image), prompts="dog")
+
+print(len(pil_results), len(array_results))
+```
+
+### 7. Run inference on a folder
+
+Load the model once and use it for every image.
+
+```python
+from pathlib import Path
+from sam3 import SAM3
+
+model = SAM3("sam3.pt")
+output_dir = Path("outputs/batch")
+
+for path in sorted(Path("assets/images").glob("*.jpg")):
+    results = model(path, prompts="car", conf=0.5)
+    results.save(output_dir / path.name)
+    print(path.name, len(results))
+```
+
+### 8. Export YOLO detection labels
+
+This exports normalized bounding boxes, not segmentation polygons.
 
 ```python
 from pathlib import Path
@@ -163,27 +171,20 @@ from sam3 import SAM3
 model = SAM3("sam3.pt")
 prompts = ["dog", "cat"]
 
-for source in sorted(Path("assets/images").iterdir()):
-    if source.is_file() and source.suffix.lower() in {".jpg", ".jpeg", ".png"}:
-        results = model(source, prompts=prompts, conf=0.5)
-        results.save_yolo(Path("yolo_labels") / f"{source.stem}.txt")
+for path in sorted(Path("assets/images").glob("*.jpg")):
+    results = model(path, prompts=prompts, conf=0.5)
+    results.save_yolo(Path("outputs/labels") / f"{path.stem}.txt")
 ```
 
-Each row contains the zero-based prompt ID and normalized center x, center y, width and height. The prompt order defines the class IDs (`dog=0` and `cat=1`). The exporter clips boxes to the image, skips invalid boxes, creates output directories, and writes an empty file when there are no detections. Existing label files are overwritten.
+The prompt order sets the class IDs: `dog=0`, `cat=1`. Empty detections produce empty label files. Review the labels before training.
 
-Review generated annotations before training a downstream detector. Use unique image stems to avoid filename collisions. This example exports bounding boxes, not segmentation polygons.
-
-The existing OpenCV-based `sam3.visualize.utils.draw_box_and_masks` and `save_yolo_annotations` helpers remain available with the `visualization` extra.
-
-## Video inference
+### 9. Process a video frame by frame
 
 Install video dependencies first:
 
 ```bash
 python -m pip install -e ".[video]"
 ```
-
-Process video frames independently using the same image model:
 
 ```python
 import cv2
@@ -193,28 +194,28 @@ from sam3 import SAM3
 model = SAM3("sam3.pt")
 cap = cv2.VideoCapture("input.mp4")
 if not cap.isOpened():
-    cap.release()
-    raise RuntimeError("Could not open input video")
+    raise RuntimeError("Could not open input.mp4")
 
-fps = cap.get(cv2.CAP_PROP_FPS)
+fps = cap.get(cv2.CAP_PROP_FPS) or 30
 width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
 height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 writer = cv2.VideoWriter(
-    "output.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    "output.mp4",
+    cv2.VideoWriter_fourcc(*"mp4v"),
+    fps,
+    (width, height),
 )
 if not writer.isOpened():
     cap.release()
-    writer.release()
-    raise RuntimeError("Could not open output video writer")
+    raise RuntimeError("Could not create output.mp4")
 
 try:
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = model(rgb, prompts="dog", conf=0.5)
+        results = model(rgb, prompts="person")
         annotated = np.asarray(results.plot())
         writer.write(cv2.cvtColor(annotated, cv2.COLOR_RGB2BGR))
 finally:
@@ -222,45 +223,44 @@ finally:
     writer.release()
 ```
 
-This is frame-by-frame segmentation, not object tracking: it does not maintain identities or temporal state or copy the audio track. The high-level `SAM3` API accepts images, not a video filename.
+This processes frames independently. It does not track IDs or preserve audio.
 
-The original low-level native video predictor remains available in `sam3.model_builder` for advanced tracking workflows, but requires CUDA and is not covered by the real-checkpoint CPU integration test.
+### 10. Use a box prompt (advanced)
 
-## Advanced prompt-based inference
-
-The original image model builder and processor remain available for users who need more control.
+The low-level processor accepts normalized box coordinates: center x, center y, width, height.
 
 ```python
 from PIL import Image
 from sam3 import build_sam3_image_model
 from sam3.model.sam3_image_processor import Sam3Processor
 
-device = "cpu"
-model = build_sam3_image_model(checkpoint_path="sam3.pt", device=device)
-processor = Sam3Processor(model)  # follows the model's device by default
+network = build_sam3_image_model(
+    checkpoint_path="sam3.pt",
+    device="cpu",
+)
+processor = Sam3Processor(network)
 
-with Image.open("assets/images/dogs.jpg") as image:
-    state = processor.set_image(image.convert("RGB"))
-
-predictions = processor.set_text_prompt(prompt="dog", state=state)
-```
-
-Use geometric box prompts with normalized center x, center y, width and height coordinates:
-
-```python
-processor.reset_all_prompts(state)
+image = Image.open("assets/images/dogs.jpg").convert("RGB")
+state = processor.set_image(image)
 predictions = processor.add_geometric_prompt(
     box=[0.5, 0.5, 0.3, 0.3],
     label=True,
     state=state,
 )
+print(predictions.keys())
 ```
 
-`label=True` supplies a positive example, and `False` supplies a negative example. The low-level processor also allows text and geometric prompts to be combined. The high-level `SAM3.predict()` interface currently accepts text prompts only.
+`label=True` is a positive box; `label=False` is a negative one. The high-level `SAM3.predict()` API supports text prompts only.
 
-## Testing
+## Common options
 
-Run the CPU regression tests locally with the test dependencies installed:
+- `SAM3("sam3.pt", device="cpu")` uses CPU. Use `device="cuda"` for a supported NVIDIA GPU.
+- `SAM3()` downloads default weights after Hugging Face access and authentication.
+- `model.predict(source, prompts, conf=0.5)` accepts a path, PIL image, or RGB NumPy array.
+- `results.boxes`, `results.masks`, `results.scores`, `results.class_ids`, and `results.labels` hold predictions.
+- `results.save(path)` saves an annotated image. `results.save_yolo(path)` saves YOLO detection labels.
+
+## Tests
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -268,16 +268,8 @@ python -m pip install psutil scipy "opencv-python-headless<4.12"
 python -m pytest -ra
 ```
 
-The [Inference CI workflow](.github/workflows/inference-ci.yml) builds and installs a wheel and runs CPU regression tests against the installed package on Python 3.11 and 3.12. It also runs a real SAM3 checkpoint smoke test on dog, apple and car images, validating boxes, masks, labels, scores, annotated output, repeated inference with cached text embeddings, multi-prompt isolation, and YOLO detection export.
+[Inference CI](.github/workflows/inference-ci.yml) runs CPU checks. Its real-checkpoint tests require an `HF_TOKEN` secret with approved SAM3 access. SAM3.1, CUDA, and native video tracking are not covered by that checkpoint test.
 
-The checkpoint job requires a repository secret named `HF_TOKEN` with approved access to `facebook/sam3`. Download the `sam3-real-image-predictions` artifact from the [GitHub Actions runs](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml) to inspect input images, predictions and JSON results.
+## License
 
-These are regression and smoke tests, not an annotated accuracy benchmark. CUDA execution, native video tracking, end-to-end video processing, and SAM3.1 still need end-to-end regression coverage.
-
-## License and references
-
-This project is licensed under the [SAM License](LICENSE).
-
-- [Official SAM3 implementation and research](https://github.com/facebookresearch/sam3)
-- [SAM3 model weights](https://huggingface.co/facebook/sam3)
-- [Explore this repository with DeepWiki](https://deepwiki.com/RizwanMunawar/sam3-inference)
+Licensed under the [SAM License](LICENSE). For training and other workflows, see the [official SAM3 repository](https://github.com/facebookresearch/sam3).
