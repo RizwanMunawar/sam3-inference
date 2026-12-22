@@ -15,7 +15,10 @@ from torchvision.transforms import v2
 class Sam3Processor:
     """ """
 
-    def __init__(self, model, resolution=1008, device=None, confidence_threshold=0.5, text_cache_size=0):
+    def __init__(
+        self, model, resolution=1008, device=None, confidence_threshold=0.5,
+        text_cache_size=0, backbone_precision="fp32",
+    ):
         if not isinstance(text_cache_size, int) or text_cache_size < 0:
             raise ValueError("text_cache_size must be a non-negative integer")
         self.model = model
@@ -26,6 +29,18 @@ class Sam3Processor:
             parameter = next(model.parameters(), None)
             device = parameter.device if parameter is not None else torch.device("cpu")
         self.device = device
+        device_type = torch.device(device).type
+        if backbone_precision not in ("fp32", "bf16", "fp16"):
+            raise ValueError("backbone_precision must be fp32, bf16, or fp16")
+        if backbone_precision != "fp32" and device_type not in ("cpu", "cuda"):
+            raise ValueError("Mixed backbone precision requires CPU or CUDA")
+        if backbone_precision == "fp16" and device_type != "cuda":
+            raise ValueError("fp16 backbone precision requires CUDA")
+        if backbone_precision == "bf16" and device_type == "cuda":
+            with torch.cuda.device(device):
+                if not torch.cuda.is_bf16_supported():
+                    raise ValueError("This CUDA device does not support bfloat16")
+        self.backbone_precision = backbone_precision
         self.transform = v2.Compose(
             [
                 v2.ToDtype(torch.uint8, scale=True),
@@ -45,6 +60,28 @@ class Sam3Processor:
             input_points=None,
             input_points_mask=None,
         )
+
+    @staticmethod
+    def _fp32_features(value):
+        """Restore float32 feature tensors at the grounding boundary."""
+        if isinstance(value, torch.Tensor) and value.is_floating_point():
+            return value.float()
+        if isinstance(value, dict):
+            return {key: Sam3Processor._fp32_features(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [Sam3Processor._fp32_features(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(Sam3Processor._fp32_features(item) for item in value)
+        return value
+
+    def _forward_image(self, image):
+        if self.backbone_precision == "fp32":
+            return self.model.backbone.forward_image(image)
+        dtype = torch.bfloat16 if self.backbone_precision == "bf16" else torch.float16
+        with torch.autocast(device_type=torch.device(self.device).type, dtype=dtype):
+            features = self.model.backbone.forward_image(image)
+        # Keep the text encoder and grounding heads in their original precision.
+        return self._fp32_features(features)
 
     @torch.inference_mode()
     def set_image(self, image, state=None):
@@ -67,7 +104,7 @@ class Sam3Processor:
 
         state["original_height"] = height
         state["original_width"] = width
-        state["backbone_out"] = self.model.backbone.forward_image(image)
+        state["backbone_out"] = self._forward_image(image)
         inst_interactivity_en = self.model.inst_interactive_predictor is not None
         if inst_interactivity_en and "sam2_backbone_out" in state["backbone_out"]:
             sam2_backbone_out = state["backbone_out"]["sam2_backbone_out"]
@@ -104,7 +141,7 @@ class Sam3Processor:
             for image in images
         ]
         images = torch.stack(images, dim=0)
-        state["backbone_out"] = self.model.backbone.forward_image(images)
+        state["backbone_out"] = self._forward_image(images)
         inst_interactivity_en = self.model.inst_interactive_predictor is not None
         if inst_interactivity_en and "sam2_backbone_out" in state["backbone_out"]:
             sam2_backbone_out = state["backbone_out"]["sam2_backbone_out"]
