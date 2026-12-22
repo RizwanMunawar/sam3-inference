@@ -98,17 +98,26 @@ class Results:
 class SAM3:
     """Load SAM 3 once and run image inference with one or more text prompts."""
 
-    def __init__(self, model=None, device=None, *, compile=False, text_cache_size=16):
+    def __init__(
+        self, model=None, device=None, *, compile=False, text_cache_size=16,
+        imgsz=1008, backbone_precision="fp32",
+    ):
         """Use a local checkpoint, or download the default SAM 3 weights."""
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if model is not None and not Path(model).is_file():
             raise FileNotFoundError(f"Checkpoint not found: {model}")
+        if type(imgsz) is not int or imgsz not in (336, 672, 1008):
+            raise ValueError("imgsz must be 336, 672, or 1008")
         network = build_sam3_image_model(
             checkpoint_path=str(model) if model is not None else None,
             device=self.device,
             compile=compile,
+            resolution=imgsz,
         )
-        self.processor = Sam3Processor(network, device=self.device, text_cache_size=text_cache_size)
+        self.processor = Sam3Processor(
+            network, device=self.device, text_cache_size=text_cache_size,
+            resolution=imgsz, backbone_precision=backbone_precision,
+        )
 
     def __call__(self, source, prompts, **kwargs):
         return self.predict(source, prompts, **kwargs)

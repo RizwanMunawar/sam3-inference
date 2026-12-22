@@ -249,6 +249,39 @@ print(predictions.keys())
 
 `label=True` is a positive box; `label=False` is a negative one. The high-level `SAM3.predict()` API supports text prompts only.
 
+## Faster image inference
+
+The default input size is 1008 and the default precision is FP32. Try smaller input sizes for faster inference on CPU or GPU:
+
+```python
+from sam3 import SAM3
+
+model = SAM3("sam3.pt", device="cpu", imgsz=672)
+results = model("assets/images/dogs.jpg", prompts="dog")
+results.save("output.jpg")
+```
+
+For a CUDA GPU supporting bfloat16, combine the smaller input size with mixed precision in the visual backbone:
+
+```python
+from sam3 import SAM3
+
+model = SAM3("sam3.pt", device="cuda", imgsz=672, backbone_precision="bf16")
+results = model("assets/images/dogs.jpg", prompts="dog")
+results.save("output.jpg")
+```
+
+Use 336, 672 or 1008 for `imgsz`. The experimental `backbone_precision` options are `fp32`, `bf16` (CPU or compatible CUDA), and `fp16` (CUDA only). Smaller images and lower precision may change detections, especially small objects. BF16 on CPU may be slower without hardware acceleration. Output boxes and masks still use the original image dimensions.
+
+Benchmark the same image and prompt with warmed-up models, excluding model loading:
+
+```bash
+python benchmarks/image_inference.py --device cpu --preset 1008:fp32 --preset 672:fp32 --preset 336:fp32
+python benchmarks/image_inference.py --device cuda --preset 1008:fp32 --preset 672:bf16
+```
+
+Use `--source` and `--prompt` to try your own images, or `--threads` to compare CPU thread counts. The benchmark reports median latency, relative speed and detection count. Compare the predictions visually before selecting a faster preset.
+
 ## Common options
 
 - `SAM3("sam3.pt", device="cpu")` uses CPU. Use `device="cuda"` for a supported NVIDIA GPU.
