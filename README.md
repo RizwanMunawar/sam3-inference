@@ -184,52 +184,43 @@ for path in sorted(Path("assets/images").glob("*.jpg")):
 
 The prompt order sets the class IDs: `dog=0`, `cat=1`. Empty detections produce empty label files. Review the labels before training.
 
-### 9. Process a video frame by frame
+### 9. Native video tracking
 
-Install video dependencies first:
+Install the video dependencies and use a CUDA-enabled PyTorch installation:
 
 ```bash
 python -m pip install -e ".[video]"
 ```
 
+Load the native video model, apply a text prompt once, and propagate masks across the whole video.
+
 ```python
-import cv2
-import numpy as np
-from sam3 import SAM3
+from sam3 import SAM3Video
 
-model = SAM3("sam3.pt")
-cap = cv2.VideoCapture("input.mp4")
-if not cap.isOpened():
-    raise RuntimeError("Could not open input.mp4")
+model = SAM3Video("sam3.pt")
 
-fps = cap.get(cv2.CAP_PROP_FPS) or 30
-width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-writer = cv2.VideoWriter(
-    "output.mp4",
-    cv2.VideoWriter_fourcc(*"mp4v"),
-    fps,
-    (width, height),
-)
-if not writer.isOpened():
-    cap.release()
-    raise RuntimeError("Could not create output.mp4")
-
-try:
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = model(rgb, prompts="person")
-        annotated = np.asarray(results.plot())
-        writer.write(cv2.cvtColor(annotated, cv2.COLOR_RGB2BGR))
-finally:
-    cap.release()
-    writer.release()
+for result in model.track("input.mp4", prompts="person"):
+    print(result.frame_index)
+    print(result.track_ids)
+    print(result.boxes)
+    print(result.masks.shape)
+    print(result.scores)
 ```
 
-This processes frames independently. It does not track IDs or preserve audio.
+Each result contains pixel XYXY boxes, boolean masks of shape (N, H, W), initial detection confidence scores and native tracking IDs. IDs persist across frames within the same session, but may change if tracking is lost.
+
+Save an annotated video with masks, bounding boxes and track IDs:
+
+```python
+from sam3 import SAM3Video
+
+model = SAM3Video("sam3.pt")
+model.save_video("input.mp4", prompts="person", filename="output.mp4")
+```
+
+The native tracker uses temporal memory, not independent image predictions. Use one text prompt per session; adding another semantic prompt resets native tracking state. Video tracking uses one NVIDIA CUDA GPU and may require substantial GPU memory for long videos. MP4 output preserves frame size and FPS, but not audio. Exhaust the result iterator or call its close() method before starting another video.
+
+The image-only SAM3 API remains unchanged.
 
 ### 10. Use a box prompt (advanced)
 
