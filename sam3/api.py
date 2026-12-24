@@ -3,14 +3,15 @@
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Sequence, Union
+from typing import Optional, Sequence, Union
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from .model_builder import build_sam3_image_model
 from .model.sam3_image_processor import Sam3Processor
+from .visualize.render import render_predictions
 
 
 @dataclass
@@ -19,7 +20,7 @@ class Results:
 
     image: Image.Image
     boxes: torch.Tensor
-    masks: torch.Tensor
+    masks: Optional[torch.Tensor]
     scores: torch.Tensor
     class_ids: torch.Tensor
     names: tuple
@@ -32,31 +33,23 @@ class Results:
     def __len__(self):
         return len(self.scores)
 
-    def plot(self, show_boxes=True, show_masks=True, show_conf=True, alpha=0.35):
-        """Return an annotated RGB PIL image without modifying the source."""
-        if not 0 <= alpha <= 1:
-            raise ValueError("alpha must be between 0 and 1")
-        canvas = self.image.copy()
-        palette = [(4, 42, 255), (0, 223, 183), (255, 68, 79), (255, 111, 221)]
-        boxes = self.boxes.tolist()
-        scores = self.scores.tolist()
+    def plot(
+        self, show_boxes=True, show_masks=True, show_conf=True, alpha=0.35,
+        show_labels=True, line_width=None, font_size=None,
+    ):
+        """Return an annotated RGB PIL image without modifying the source.
+
+        Box-only results have no masks. The renderer still draws detections.
+        """
         ids = self.class_ids.tolist()
-        if show_masks:
-            pixels = np.array(canvas)
-            for mask, idx in zip(self.masks.numpy(), ids):
-                color = np.asarray(palette[idx % len(palette)])
-                pixels[mask] = (pixels[mask] * (1 - alpha) + color * alpha).astype(np.uint8)
-            canvas = Image.fromarray(pixels)
-        if show_boxes:
-            draw = ImageDraw.Draw(canvas)
-            for box, score, idx in zip(boxes, scores, ids):
-                color = palette[idx % len(palette)]
-                draw.rectangle(box, outline=color, width=2)
-                label = self.names[idx]
-                if show_conf:
-                    label = f"{label} {score:.2f}"
-                draw.text((max(0, box[0]), max(0, box[1] - 13)), label, fill=color)
-        return canvas
+        return render_predictions(
+            self.image, self.boxes.tolist() if show_boxes else (),
+            self.masks.numpy() if show_masks and self.masks is not None else None,
+            ids, [self.names[i] for i in ids] if show_boxes else (),
+            self.scores.tolist() if show_boxes else (),
+            show_boxes=show_boxes, show_masks=show_masks, show_conf=show_conf,
+            show_labels=show_labels, alpha=alpha, line_width=line_width, font_size=font_size,
+        )
 
     def show(self, **kwargs):
         """Display predictions using the local image viewer."""
@@ -117,6 +110,7 @@ class SAM3:
         self.processor = Sam3Processor(
             network, device=self.device, text_cache_size=text_cache_size,
             resolution=imgsz, backbone_precision=backbone_precision,
+            retain_mask_logits=False,
         )
 
     def __call__(self, source, prompts, **kwargs):
@@ -127,11 +121,16 @@ class SAM3:
         source: Union[str, Path, Image.Image, np.ndarray],
         prompts: Union[str, Sequence[str]],
         conf: float = 0.5,
+        *,
+        return_masks: bool = True,
+        prune_masks: bool = False,
     ) -> Results:
         """Predict on one image; NumPy sources must be uint8 RGB HWC arrays.
 
         The image embedding is reused across prompts. Results are CPU tensors
-        with masks shaped (N, H, W). Class IDs follow the input prompt order.
+        with masks shaped (N, H, W), or None when return_masks=False.
+        Class IDs follow input prompt order. Opt-in prune_masks decodes only
+        accepted instance queries; mask edges may differ by floating-point rounding.
         """
         names = (prompts,) if isinstance(prompts, str) else tuple(prompts)
         if not names or any(not isinstance(p, str) or not p.strip() for p in names):
@@ -141,6 +140,10 @@ class SAM3:
             raise ValueError("Prompts must be unique")
         if not 0 <= conf <= 1:
             raise ValueError("conf must be between 0 and 1")
+        if type(return_masks) is not bool or type(prune_masks) is not bool:
+            raise TypeError("return_masks and prune_masks must be boolean")
+        if prune_masks and not return_masks:
+            raise ValueError("prune_masks requires return_masks=True")
 
         if isinstance(source, (str, Path)):
             with Image.open(source) as opened:
@@ -159,10 +162,16 @@ class SAM3:
         boxes, masks, scores, class_ids = [], [], [], []
         for idx, prompt in enumerate(names):
             self.processor.reset_all_prompts(state)
-            prediction = self.processor.set_text_prompt(prompt=prompt, state=state)
+            options = {}
+            if not return_masks:
+                options["return_masks"] = False
+            elif prune_masks:
+                options["prune_masks"] = True
+            prediction = self.processor.set_text_prompt(prompt=prompt, state=state, **options)
             score = prediction["scores"].detach().cpu().reshape(-1)
             boxes.append(prediction["boxes"].detach().cpu().reshape(-1, 4))
-            masks.append(prediction["masks"].detach().cpu().reshape(len(score), image.height, image.width).bool())
+            if return_masks:
+                masks.append(prediction["masks"].detach().cpu().reshape(len(score), image.height, image.width).bool())
             scores.append(score)
             class_ids.append(torch.full((len(score),), idx, dtype=torch.long))
 
@@ -171,7 +180,7 @@ class SAM3:
         return Results(
             image=image,
             boxes=merge(boxes),
-            masks=merge(masks),
+            masks=merge(masks) if return_masks else None,
             scores=merge(scores),
             class_ids=merge(class_ids),
             names=names,

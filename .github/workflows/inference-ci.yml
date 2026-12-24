@@ -181,6 +181,24 @@ jobs:
                   torch.testing.assert_close(repeated.scores, result.scores)
                   torch.testing.assert_close(repeated.masks, result.masks, rtol=0, atol=0)
 
+                  # Detection-only must skip masks without changing its detections.
+                  boxes = model.predict(source, prompts=prompt, conf=CONFIDENCE, return_masks=False)
+                  assert boxes.masks is None
+                  assert boxes.labels == result.labels
+                  torch.testing.assert_close(boxes.boxes, result.boxes)
+                  torch.testing.assert_close(boxes.scores, result.scores)
+
+                  # Pruning precedes the per-query mask projection. Compare
+                  # boxes/confidences and mask overlap with the full decoder.
+                  pruned = model.predict(source, prompts=prompt, conf=CONFIDENCE, prune_masks=True)
+                  torch.testing.assert_close(pruned.boxes, result.boxes)
+                  torch.testing.assert_close(pruned.scores, result.scores)
+                  intersection = (pruned.masks & result.masks).flatten(1).sum(1)
+                  union = (pruned.masks | result.masks).flatten(1).sum(1)
+                  assert (intersection.float() / union.clamp_min(1) >= 0.995).all()
+                  pruned.save(artifact_dir / f"{stem}-pruned.png")
+                  boxes.save(artifact_dir / f"{stem}-boxes-only.png")
+
                   # Check that adding another text prompt preserves each prompt's
                   # independently computed predictions and prompt-order class IDs.
                   other_prompt = "white dog"
@@ -228,7 +246,7 @@ jobs:
           mkdir -p inference-results
           python -I benchmarks/image_inference.py --weights "$SAM3_TEST_CHECKPOINT" \
             --device cpu --source assets/images/dogs.jpg --prompt dog --conf 0.3 \
-            --warmup 1 --repeats 2 --preset 1008:fp32 --preset 672:fp32 \
+            --warmup 1 --repeats 2 --task all --preset 1008:fp32 --preset 672:fp32 \
             | tee inference-results/cpu-speed-comparison.txt
       - name: Upload real inference predictions
         uses: actions/upload-artifact@v4

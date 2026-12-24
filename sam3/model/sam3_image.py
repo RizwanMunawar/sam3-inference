@@ -20,6 +20,8 @@ from .act_ckpt_utils import activation_ckpt_wrapper
 from .box_ops import box_cxcywh_to_xyxy
 
 from .geometry_encoders import Prompt
+from .inference_utils import detection_indices, detection_probabilities
+from .maskformer_segmentation import UniversalSegmentationHead
 from .model_misc import inverse_sigmoid
 
 
@@ -445,7 +447,14 @@ class Sam3Image(torch.nn.Module):
         find_input,
         find_target,
         geometric_prompt: Prompt,
+        *,
+        return_masks: bool = True,
+        mask_filter_threshold: Optional[float] = None,
     ):
+        if (not return_masks or mask_filter_threshold is not None) and (
+            self.training or self.num_interactive_steps_val > 0
+        ):
+            raise ValueError("Fast mask modes are available for non-interactive inference only")
         with torch.profiler.record_function("SAM3Image._encode_prompt"):
             prompt, prompt_mask, backbone_out = self._encode_prompt(
                 backbone_out, find_input, geometric_prompt
@@ -474,6 +483,30 @@ class Sam3Image(torch.nn.Module):
                 prompt_mask=prompt_mask,
                 encoder_out=encoder_out,
             )
+
+        # The detector already has boxes and presence-weighted logits. Box-only
+        # inference does not need the expensive pixel decoder or mask head.
+        if not return_masks:
+            return out
+
+        # Optional single-image fast path: the standard SAM3 instance mask
+        # predictor applies its MLP and pixel dot product independently to each
+        # query. Select accepted queries *after* detection, before mask decoding.
+        # Other head types, training, and batched/video callers keep their
+        # original path. Different GEMM shapes may cause minor FP rounding.
+        head = self.segmentation_head
+        if (
+            mask_filter_threshold is not None
+            and hs.size(1) == 1
+            and isinstance(head, UniversalSegmentationHead)
+            and not head.no_dec
+            and not head.aux_masks
+        ):
+            selected = detection_indices(detection_probabilities(out), mask_filter_threshold)
+            out["mask_query_indices"] = selected
+            if selected.numel() == 0:
+                return out
+            hs = hs.index_select(2, selected)
 
         # Run segmentation heads
         with torch.profiler.record_function("SAM3Image._run_segmentation_heads"):

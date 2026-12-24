@@ -39,37 +39,41 @@ python -m pip install -e .
 
 Request access to [SAM 3 weights on Hugging Face](https://huggingface.co/facebook/sam3) and download `sam3.pt` to the repository directory. Alternatively, authenticate with Hugging Face and use `SAM3()` to download the default checkpoint.
 
-## Image inference and auto-annotation
+## Image inference
 
 ```python
 from sam3 import SAM3
 
 model = SAM3("sam3.pt")
-results = model.predict("assets/images/dogs.jpg", prompts="dog")
+results = model.predict("assets/images/dogs.jpg", prompts="dog", conf=0.5)
 
-print(len(results))  # Number of detections
-results.save("outputs/dogs.jpg")
+print(results.boxes, results.masks, results.scores, results.labels)
+results.save("outputs/dogs.jpg", alpha=0.35, line_width=2, font_size=16)
 ```
 
-Detect multiple classes and export YOLO labels:
+The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XYXY; masks are boolean tensors of shape `(N, H, W)`.
+
+Customize overlays using `show_boxes`, `show_masks`, `show_labels`, `show_conf`, `alpha`, `line_width`, and `font_size`. Use `results.plot()` for an annotated PIL image.
+
+## Detection and auto-annotation
+
+Reuse the loaded model and skip segmentation when only boxes are needed:
 
 ```python
 results = model.predict(
-    "assets/images/zoo.jpg", prompts=["zebra", "giraffe"], conf=0.5
+    "assets/images/zoo.jpg",
+    prompts=["zebra", "giraffe"],
+    return_masks=False,
 )
-
-print(results.boxes, results.masks, results.scores, results.labels)
 results.save("outputs/zoo.jpg")
 results.save_yolo("outputs/zoo.txt")
 ```
 
-- Images can be file paths, PIL images, or RGB uint8 NumPy arrays.
-- Boxes use pixel XYXY coordinates; masks are boolean tensors of shape `(N, H, W)`.
-- YOLO export writes normalized detection boxes, not segmentation polygons. Class IDs follow prompt order; review annotations before training.
+In detection-only mode, `results.masks` is `None`. YOLO export writes normalized detection boxes, not segmentation polygons. Class IDs follow prompt order; review labels before training.
 
 ## Native video tracking
 
-Install the optional video dependencies on a CUDA-enabled system:
+Install video dependencies on a CUDA-enabled system:
 
 ```bash
 python -m pip install -e ".[video]"
@@ -78,23 +82,38 @@ python -m pip install -e ".[video]"
 ```python
 from sam3 import SAM3Video
 
-model = SAM3Video("sam3.pt")
-model.save_video("input.mp4", prompts="person", filename="outputs/tracked.mp4")
+tracker = SAM3Video("sam3.pt")
+tracker.save_video("input.mp4", prompts="person", filename="outputs/tracked.mp4")
 ```
 
-Use `model.track("input.mp4", prompts="person")` to iterate over frame results, including masks, boxes, scores and native track IDs. Tracking uses temporal memory, supports one text prompt per session and requires a single CUDA GPU. Finish or close the iterator before starting another video. Exported MP4 files do not include audio.
+Use `tracker.track()` for per-frame masks, boxes, scores, and native IDs. Native temporal tracking uses one text prompt per session and one CUDA GPU. Exhaust or close the iterator before another video. Annotated MP4 output has no audio.
 
-## Faster image inference
+## Speed and memory
+
+| Option | Effect |
+| --- | --- |
+| `return_masks=False` | Skip mask decoding and upsampling entirely. |
+| `prune_masks=True` | Decode only queries above the confidence threshold. Opt-in; mask boundaries can differ slightly due to numerical rounding. |
+| `imgsz=672` or `336` | Reduce visual-backbone computation compared with the default 1008. |
+| `backbone_precision="bf16"` | Mixed-precision vision backbone on CPU or compatible CUDA; `"fp16"` is CUDA only. |
+
+Full masks remain the default. Smaller inputs and reduced precision may change detections; benchmark on your data and hardware. Mixed precision is not always faster on CPU.
 
 ```python
+# Optional faster segmentation on a compatible NVIDIA GPU
 from sam3 import SAM3
 
-model = SAM3("sam3.pt", device="cpu", imgsz=672)
-# For a compatible NVIDIA GPU:
-# model = SAM3("sam3.pt", device="cuda", imgsz=672, backbone_precision="bf16")
+model = SAM3("sam3.pt", device="cuda", imgsz=672, backbone_precision="bf16")
+results = model.predict("assets/images/dogs.jpg", prompts="dog", prune_masks=True)
 ```
 
-Supported image sizes are 336, 672 and 1008 (default). Smaller inputs or lower precision may change detections. Benchmark your own images with [benchmarks/image_inference.py](benchmarks/image_inference.py).
+Benchmark full masks, pruned masks, and detections without including model loading or drawing:
+
+```bash
+python benchmarks/image_inference.py --device cpu --task all --preset 1008:fp32 --preset 672:fp32
+python benchmarks/image_inference.py --device cuda --task all --preset 672:bf16
+python benchmarks/render_masks.py
+```
 
 ## License
 

@@ -157,3 +157,34 @@ def test_speed_options_propagate_to_builder_and_processor(monkeypatch):
     assert processor.call_args.kwargs["backbone_precision"] == "bf16"
     with pytest.raises(ValueError, match="imgsz"):
         SAM3(device="cpu", imgsz=640)
+
+
+def test_detection_only_skips_masks_and_renders_boxes(model, tmp_path):
+    model.processor.set_text_prompt.side_effect = lambda prompt, state, **kwargs: {
+        "boxes": torch.tensor([[1., 1., 4., 4.]]),
+        "scores": torch.tensor([0.9]),
+    }
+    result = model.predict(Image.new("RGB", (8, 6)), ["dog", "cat"], return_masks=False)
+    assert result.masks is None
+    assert result.labels == ["dog", "cat"]
+    assert result.boxes.shape == (2, 4)
+    for call in model.processor.set_text_prompt.call_args_list:
+        assert call.kwargs["return_masks"] is False
+    assert result.plot(show_masks=True, show_labels=False).size == (8, 6)
+    assert len(result.save_yolo(tmp_path / "boxes.txt").read_text().splitlines()) == 2
+
+
+def test_pruned_masks_option_is_forwarded(model):
+    model.processor.set_text_prompt.side_effect = None
+    model.processor.set_text_prompt.return_value = {
+        "boxes": torch.tensor([[1., 1., 4., 4.]]),
+        "masks": torch.ones((1, 1, 6, 8), dtype=torch.bool),
+        "scores": torch.tensor([0.9]),
+    }
+    result = model.predict(Image.new("RGB", (8, 6)), "dog", prune_masks=True)
+    assert result.masks.shape == (1, 6, 8)
+    assert model.processor.set_text_prompt.call_args.kwargs["prune_masks"] is True
+    with pytest.raises(ValueError, match="prune_masks"):
+        model.predict(Image.new("RGB", (8, 6)), "dog", return_masks=False, prune_masks=True)
+    with pytest.raises(TypeError, match="boolean"):
+        model.predict(Image.new("RGB", (8, 6)), "dog", return_masks=1)
