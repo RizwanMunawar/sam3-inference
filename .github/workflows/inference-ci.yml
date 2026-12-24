@@ -41,6 +41,8 @@ jobs:
           from pathlib import Path
           import sam3
           from sam3.model.tokenizer_ve import SimpleTokenizer
+          from sam3.visualize import draw_box_and_masks
+          from sam3.visualize.render import render_predictions
 
           package = Path(sam3.__file__).resolve().parent
           assert Path.cwd().resolve() not in package.parents
