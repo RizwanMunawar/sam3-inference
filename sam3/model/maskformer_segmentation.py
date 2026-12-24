@@ -116,8 +116,12 @@ class SegmentationHead(nn.Module):
                     # Copy the img features per query (pixel decoder won't share img feats)
                     backbone_visual_feats.append(feat[image_ids_, ...].to(model_device))
             else:
-                # Bs=1, we rely on broadcasting for query-based processing
-                backbone_visual_feats = [bb_feat.clone() for bb_feat in backbone_feats]
+                # Inference only replaces a list entry; the standard pixel decoder
+                # reads its inputs without modifying them. Avoid copying full FPN maps.
+                if not torch.is_grad_enabled() and isinstance(self.pixel_decoder, PixelDecoder):
+                    backbone_visual_feats = list(backbone_feats)
+                else:
+                    backbone_visual_feats = [bb_feat.clone() for bb_feat in backbone_feats]
             # Extract visual embeddings
             encoder_hidden_states = encoder_hidden_states.permute(1, 2, 0)
             spatial_dim = math.prod(backbone_feats[-1].shape[-2:])
@@ -126,7 +130,7 @@ class SegmentationHead(nn.Module):
             )
 
             backbone_visual_feats[-1] = encoder_visual_embed
-            if self.act_ckpt:
+            if self.act_ckpt and torch.is_grad_enabled():
                 pixel_embed = checkpoint.checkpoint(
                     self.pixel_decoder, backbone_visual_feats, use_reentrant=False
                 )

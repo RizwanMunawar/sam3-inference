@@ -201,3 +201,97 @@ def test_reduced_resolution_checkpoint_regenerates_rope(tmp_path):
     with torch.inference_mode():
         features = smaller.backbone(torch.zeros(1, 3, 28, 28))
     assert features[-1].shape[-2:] == (2, 2)
+
+
+def test_detection_only_and_mode_reset(processor):
+    state = processor.set_image(Image.new("RGB", (20, 12)))
+    normal = processor.set_text_prompt("dog", state)
+    expected_boxes = normal["boxes"].clone()
+    expected_scores = normal["scores"].clone()
+    result = processor.set_text_prompt("dog", state, return_masks=False)
+    assert "masks" not in result and "masks_logits" not in result
+    assert processor.model.forward_grounding.call_args.kwargs["return_masks"] is False
+    torch.testing.assert_close(result["boxes"], expected_boxes)
+    torch.testing.assert_close(result["scores"], expected_scores)
+    processor.set_confidence_threshold(0.7, state)
+    assert processor.model.forward_grounding.call_args.kwargs["return_masks"] is False
+    assert "masks" not in state
+    result = processor.set_text_prompt("dog", state)
+    assert result["masks"].shape == (1, 1, 12, 20)
+
+
+def test_pruned_masks_selection_and_empty_result(processor):
+    state = processor.set_image(Image.new("RGB", (20, 12)))
+    expected = processor.set_text_prompt("dog", state)["masks"].clone()
+    outputs = processor.model.forward_grounding.return_value
+    outputs["mask_query_indices"] = torch.tensor([0])
+    outputs["pred_masks"] = outputs["pred_masks"][:, :1]
+    processor.retain_mask_logits = False
+    result = processor.set_text_prompt("dog", state, prune_masks=True)
+    assert processor.model.forward_grounding.call_args.kwargs["mask_filter_threshold"] == 0.5
+    assert "masks_logits" not in result
+    torch.testing.assert_close(result["masks"], expected, rtol=0, atol=0)
+    outputs["mask_query_indices"] = torch.empty(0, dtype=torch.long)
+    del outputs["pred_masks"]
+    result = processor.set_text_prompt("dog", state, prune_masks=True)
+    assert result["boxes"].shape == (0, 4)
+    assert result["masks"].shape == (0, 1, 12, 20)
+
+
+def test_chunked_mask_resize_preserves_threshold_and_empty_shape():
+    from sam3.model.inference_utils import resize_binary_masks
+    import torch.nn.functional as F
+
+    generator = torch.Generator().manual_seed(12)
+    logits = torch.randn(7, 4, 5, generator=generator)
+    logits[0, 0, 0] = 1e-8
+    size = (13, 17)
+    expected = F.interpolate(
+        logits.unsqueeze(1), size, mode="bilinear", align_corners=False
+    ).sigmoid() > 0.5
+    # Force one mask per chunk to exercise the bounded-memory branch.
+    actual = resize_binary_masks(logits, size, max_working_bytes=1)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(resize_binary_masks(logits, size), expected, rtol=0, atol=0)
+    assert resize_binary_masks(logits[:0], size).shape == (0, 1, 13, 17)
+
+
+def test_grounding_skips_or_prunes_segmentation_head():
+    from types import SimpleNamespace
+    from sam3.model.sam3_image import Sam3Image
+    from sam3.model.maskformer_segmentation import UniversalSegmentationHead
+
+    model = Mock()
+    model.training = False
+    model.num_interactive_steps_val = 0
+    model.segmentation_head = Mock(spec=UniversalSegmentationHead)
+    model.segmentation_head.no_dec = False
+    model.segmentation_head.aux_masks = False
+    model._encode_prompt.return_value = (None, None, {})
+    model._run_encoder.return_value = ({}, {
+        "encoder_hidden_states": torch.ones(1),
+        "pos_embed": None, "padding_mask": None, "vis_feat_sizes": [],
+    }, None)
+    hs = torch.arange(2 * 1 * 3 * 4).reshape(2, 1, 3, 4).float()
+    model._run_decoder.side_effect = lambda **kwargs: (dict(
+        kwargs["out"],
+        pred_logits=torch.tensor([[[10.], [-10.], [8.]]]),
+        presence_logit_dec=torch.tensor([[10.]]),
+    ), hs)
+    args = (model, {}, SimpleNamespace(img_ids=torch.tensor([0])), None, None)
+    normal = Sam3Image.forward_grounding(*args)
+    assert "mask_query_indices" not in normal
+    assert model._run_segmentation_heads.call_args.kwargs["hs"] is hs
+    model._run_segmentation_heads.reset_mock()
+    boxes = Sam3Image.forward_grounding(*args, return_masks=False)
+    assert "pred_logits" in boxes
+    model._run_segmentation_heads.assert_not_called()
+    pruned = Sam3Image.forward_grounding(*args, mask_filter_threshold=0.5)
+    assert pruned["mask_query_indices"].tolist() == [0, 2]
+    torch.testing.assert_close(
+        model._run_segmentation_heads.call_args.kwargs["hs"], hs[:, :, [0, 2], :]
+    )
+    model._run_segmentation_heads.reset_mock()
+    pruned = Sam3Image.forward_grounding(*args, mask_filter_threshold=1.0)
+    assert pruned["mask_query_indices"].numel() == 0
+    model._run_segmentation_heads.assert_not_called()

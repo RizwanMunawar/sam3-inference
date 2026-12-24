@@ -7,7 +7,9 @@ import os
 from typing import Iterator
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
+
+from .visualize.render import render_predictions
 
 
 @dataclass
@@ -38,28 +40,21 @@ class VideoResults:
             np.array(outputs["out_obj_ids"], dtype=np.int64, copy=True),
         )
 
-    def plot(self, image: Image.Image, alpha=0.35) -> Image.Image:
+    def plot(
+        self, image: Image.Image, alpha=0.35, *, show_boxes=True, show_masks=True,
+        show_conf=True, show_labels=True, line_width=None, font_size=None,
+    ) -> Image.Image:
         """Overlay masks, boxes and IDs on the corresponding RGB video frame."""
-        if not 0 <= alpha <= 1:
-            raise ValueError("alpha must be between 0 and 1")
         if image.size != (self.masks.shape[2], self.masks.shape[1]):
             raise ValueError("Image size must match the original video frame")
-        pixels = np.array(image.convert("RGB"))
-        palette = [(4, 42, 255), (0, 223, 183), (255, 68, 79), (255, 111, 221)]
-        for mask, track_id in zip(self.masks, self.track_ids):
-            color = np.asarray(palette[int(track_id) % len(palette)])
-            pixels[mask] = (pixels[mask] * (1 - alpha) + color * alpha).astype(np.uint8)
-        canvas = Image.fromarray(pixels)
-        draw = ImageDraw.Draw(canvas)
-        for box, score, track_id in zip(self.boxes, self.scores, self.track_ids):
-            color = palette[int(track_id) % len(palette)]
-            draw.rectangle(box.tolist(), outline=color, width=2)
-            draw.text(
-                (max(0, float(box[0])), max(0, float(box[1]) - 13)),
-                f"{self.prompt} #{track_id} {score:.2f}",
-                fill=color,
-            )
-        return canvas
+        ids = self.track_ids.tolist()
+        return render_predictions(
+            image, self.boxes, self.masks, ids,
+            [f"{self.prompt} #{track_id}" for track_id in ids], self.scores,
+            alpha=alpha, show_boxes=show_boxes, show_masks=show_masks,
+            show_conf=show_conf, show_labels=show_labels,
+            line_width=line_width, font_size=font_size,
+        )
 
 
 def _build_predictor(checkpoint_path):
@@ -128,7 +123,11 @@ class SAM3Video:
             finally:
                 self._active = False
 
-    def save_video(self, source, prompts, filename="sam3_video.mp4", alpha=0.35):
+    def save_video(
+        self, source, prompts, filename="sam3_video.mp4", alpha=0.35, *,
+        show_boxes=True, show_masks=True, show_conf=True, show_labels=True,
+        line_width=None, font_size=None,
+    ):
         """Run native tracking and save an annotated MP4 (without audio)."""
         import cv2
 
@@ -162,7 +161,11 @@ class SAM3Video:
                     if not ok or result.frame_index != count:
                         raise RuntimeError("Video frames and tracking outputs are not aligned")
                     rgb = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                    annotated = np.asarray(result.plot(rgb, alpha=alpha))
+                    annotated = np.asarray(result.plot(
+                        rgb, alpha=alpha, show_boxes=show_boxes, show_masks=show_masks,
+                        show_conf=show_conf, show_labels=show_labels,
+                        line_width=line_width, font_size=font_size,
+                    ))
                     writer.write(cv2.cvtColor(annotated, cv2.COLOR_RGB2BGR))
                     count += 1
             if count == 0 or cap.read()[0]:

@@ -9,6 +9,7 @@ import torch
 from sam3.model import box_ops
 
 from sam3.model.data_misc import FindStage, interpolate
+from sam3.model.inference_utils import detection_indices, detection_probabilities, resize_binary_masks
 from torchvision.transforms import v2
 
 
@@ -17,7 +18,7 @@ class Sam3Processor:
 
     def __init__(
         self, model, resolution=1008, device=None, confidence_threshold=0.5,
-        text_cache_size=0, backbone_precision="fp32",
+        text_cache_size=0, backbone_precision="fp32", retain_mask_logits=True,
     ):
         if not isinstance(text_cache_size, int) or text_cache_size < 0:
             raise ValueError("text_cache_size must be a non-negative integer")
@@ -41,6 +42,7 @@ class Sam3Processor:
                 if not torch.cuda.is_bf16_supported():
                     raise ValueError("This CUDA device does not support bfloat16")
         self.backbone_precision = backbone_precision
+        self.retain_mask_logits = retain_mask_logits
         self.transform = v2.Compose(
             [
                 v2.ToDtype(torch.uint8, scale=True),
@@ -158,7 +160,7 @@ class Sam3Processor:
         return state
 
     @torch.inference_mode()
-    def set_text_prompt(self, prompt: str, state: Dict):
+    def set_text_prompt(self, prompt: str, state: Dict, *, return_masks=True, prune_masks=False):
         """Sets the text prompt and run the inference"""
 
         if "backbone_out" not in state:
@@ -170,7 +172,7 @@ class Sam3Processor:
         if "geometric_prompt" not in state:
             state["geometric_prompt"] = self.model._get_dummy_prompt()
 
-        return self._forward_grounding(state)
+        return self._forward_grounding(state, return_masks=return_masks, prune_masks=prune_masks)
 
     def clear_text_cache(self):
         """Clear cached text embeddings after changing model weights or precision."""
@@ -231,7 +233,8 @@ class Sam3Processor:
                 if key in state["backbone_out"]:
                     del state["backbone_out"][key]
 
-        keys_to_del = ["geometric_prompt", "boxes", "masks", "masks_logits", "scores"]
+        keys_to_del = ["geometric_prompt", "boxes", "masks", "masks_logits", "scores",
+                       "_return_masks", "_prune_masks"]
         for key in keys_to_del:
             if key in state:
                 del state[key]
@@ -244,47 +247,67 @@ class Sam3Processor:
             # we need to filter the boxes again
             # In principle we could do this more efficiently since we would only need
             # to rerun the heads. But this is simpler and not too inefficient
-            return self._forward_grounding(state)
+            return self._forward_grounding(
+                state, return_masks=state.get("_return_masks", True),
+                prune_masks=state.get("_prune_masks", False),
+            )
         return state
 
     @torch.inference_mode()
-    def _forward_grounding(self, state: Dict):
+    def _forward_grounding(self, state: Dict, *, return_masks=True, prune_masks=False):
+        if prune_masks and not return_masks:
+            raise ValueError("prune_masks requires return_masks=True")
+        options = {}
+        if not return_masks:
+            options["return_masks"] = False
+        elif prune_masks:
+            options["mask_filter_threshold"] = self.confidence_threshold
         outputs = self.model.forward_grounding(
             backbone_out=state["backbone_out"],
             find_input=self.find_stage,
             geometric_prompt=state["geometric_prompt"],
             find_target=None,
+            **options,
         )
 
-        out_bbox = outputs["pred_boxes"]
-        out_logits = outputs["pred_logits"]
-        out_masks = outputs["pred_masks"]
-        out_probs = out_logits.sigmoid()
-        presence_score = outputs["presence_logit_dec"].sigmoid().unsqueeze(1)
-        out_probs = (out_probs * presence_score).squeeze(-1)
+        probabilities = detection_probabilities(outputs)
+        selected = outputs.get("mask_query_indices")
+        if selected is None:
+            selected = detection_indices(probabilities, self.confidence_threshold)
+        out_probs = probabilities.reshape(-1).index_select(0, selected)
+        out_bbox = outputs["pred_boxes"].flatten(0, 1).index_select(0, selected)
 
-        keep = out_probs > self.confidence_threshold
-        out_probs = out_probs[keep]
-        out_masks = out_masks[keep]
-        out_bbox = out_bbox[keep]
-
-        # convert to [x0, y0, x1, y1] format
         boxes = box_ops.box_cxcywh_to_xyxy(out_bbox)
-
-        img_h = state["original_height"]
-        img_w = state["original_width"]
-        scale_fct = torch.tensor([img_w, img_h, img_w, img_h], device=boxes.device)
-        boxes = boxes * scale_fct[None, :]
-
-        out_masks = interpolate(
-            out_masks.unsqueeze(1),
-            (img_h, img_w),
-            mode="bilinear",
-            align_corners=False,
-        ).sigmoid()
-
-        state["masks_logits"] = out_masks
-        state["masks"] = out_masks > 0.5
-        state["boxes"] = boxes
+        img_h, img_w = state["original_height"], state["original_width"]
+        scale_fct = boxes.new_tensor([img_w, img_h, img_w, img_h])
+        state["boxes"] = boxes * scale_fct[None, :]
         state["scores"] = out_probs
+        state["_return_masks"], state["_prune_masks"] = return_masks, prune_masks
+        # A state can be reused for a different mode or confidence threshold.
+        state.pop("masks_logits", None)
+        state.pop("masks", None)
+        if not return_masks:
+            return state
+
+        if "mask_query_indices" in outputs and selected.numel() == 0:
+            state["masks"] = torch.empty(
+                (0, 1, img_h, img_w), dtype=torch.bool, device=boxes.device
+            )
+            if self.retain_mask_logits:
+                state["masks_logits"] = boxes.new_empty((0, 1, img_h, img_w))
+            return state
+
+        out_masks = outputs["pred_masks"].flatten(0, 1)
+        if "mask_query_indices" not in outputs:
+            out_masks = out_masks.index_select(0, selected)
+        if self.retain_mask_logits:
+            # Preserve the original low-level probability output.
+            masks = interpolate(
+                out_masks.unsqueeze(1), (img_h, img_w),
+                mode="bilinear", align_corners=False,
+            ).sigmoid_()
+            state["masks_logits"] = masks
+            state["masks"] = masks > 0.5
+        else:
+            state["masks"] = resize_binary_masks(out_masks, (img_h, img_w))
         return state

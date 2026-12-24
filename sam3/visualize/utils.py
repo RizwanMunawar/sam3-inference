@@ -1,4 +1,3 @@
-import cv2
 import numpy as np
 
 # Vibrant color palette (BGR format for OpenCV)
@@ -87,6 +86,15 @@ def draw_box_and_masks(img_cv,
 
     if not show_boxes and not show_masks:
         return img_cv
+
+    # The Pillow-based high-level renderer and annotation export do not need
+    # OpenCV. Only load the optional dependency for the legacy BGR renderer.
+    try:
+        import cv2
+    except ModuleNotFoundError as exc:
+        if exc.name != "cv2":
+            raise
+        raise ImportError("Install sam3[visualization] to use the OpenCV renderer") from exc
 
     result = img_cv.copy()
     total_objects = len(results["scores"])
