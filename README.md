@@ -8,7 +8,7 @@
 
 Detect, segment, track, and annotate objects with text prompts using Meta's [SAM 3](https://github.com/facebookresearch/sam3). No custom training required.
 
-<video src="https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd" autoplay muted loop playsinline controls width="480"></video>
+https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 
 ## Installation
 
