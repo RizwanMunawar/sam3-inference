@@ -55,6 +55,38 @@ The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XY
 
 Customize overlays using `show_boxes`, `show_masks`, `show_labels`, `show_conf`, `alpha`, `line_width`, and `font_size`. Use `results.plot()` for an annotated PIL image.
 
+## Batch inference
+
+Run several images through the visual backbone and text-conditioned grounding heads together. Each image gets its own `Results` with masks at the original image dimensions, confidence scores and prompt-order class IDs.
+
+```python
+images = ["image1.jpg", "image2.jpg", "image3.jpg"]
+results = model.predict_batch(images, prompts=["person", "car"], batch_size=2)
+
+for result in results:
+    print(result.labels, result.boxes)
+```
+
+For large datasets, pass an iterable and stream the results instead of retaining all output masks:
+
+```python
+from pathlib import Path
+
+paths = Path("images").glob("*.jpg")
+for index, result in enumerate(model.predict_batch(paths, "person", batch_size=2, stream=True)):
+    result.save_yolo(f"outputs/{index}.txt")
+```
+
+- Full-resolution masks and the model's configured precision/resolution are unchanged. Batched kernels can introduce small numerical differences, particularly near confidence and mask thresholds.
+- Set `return_masks=False` for batched detection only. Query pruning is not used in the batched path.
+- Batching improves throughput rather than single-image latency. Start with batch size 2 and tune for available CPU/GPU memory; larger batches are not always faster. Set `batch_size=1` for exact single-image execution.
+- Benchmark throughput and output parity on your own data; the speedup depends on hardware and workload.
+
+```bash
+python benchmarks/batch_inference.py --device cuda --source images/*.jpg --batch-size 1 2 4
+python benchmarks/batch_inference.py --device cpu --batch-size 1 2 --threads 4
+```
+
 ## Detection and auto-annotation
 
 Reuse the loaded model and skip segmentation when only boxes are needed:

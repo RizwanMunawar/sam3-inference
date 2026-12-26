@@ -174,6 +174,57 @@ class Sam3Processor:
 
         return self._forward_grounding(state, return_masks=return_masks, prune_masks=prune_masks)
 
+    @torch.inference_mode()
+    def set_text_prompt_batch(self, prompt: str, state: Dict, *, return_masks=True):
+        """Ground one text prompt on every image in a prepared image batch.
+
+        Return one state per image, with boxes and masks in original image
+        coordinates. Full masks and detection-only mode are supported.
+        """
+        if "backbone_out" not in state or "original_heights" not in state:
+            raise ValueError("You must call set_image_batch before set_text_prompt_batch")
+        heights = state["original_heights"]
+        widths = state["original_widths"]
+        count = len(heights)
+        if count != len(widths) or count == 0:
+            raise ValueError("Invalid image batch dimensions")
+
+        # Use one text embedding for all images. Each image gets an independent
+        # query and geometric prompt; no prompt or result state is shared.
+        backbone_out = dict(state["backbone_out"])
+        backbone_out.update(self._encode_text(prompt))
+        find_stage = FindStage(
+            img_ids=torch.arange(count, device=self.device, dtype=torch.long),
+            text_ids=torch.zeros(count, device=self.device, dtype=torch.long),
+            input_boxes=None,
+            input_boxes_mask=None,
+            input_boxes_label=None,
+            input_points=None,
+            input_points_mask=None,
+        )
+        options = {} if return_masks else {"return_masks": False}
+        outputs = self.model.forward_grounding(
+            backbone_out=backbone_out,
+            find_input=find_stage,
+            geometric_prompt=self.model._get_dummy_prompt(num_prompts=count),
+            find_target=None,
+            **options,
+        )
+
+        # Each image can have a different aspect ratio, size and number of
+        # accepted queries. Only the model forward pass is batched.
+        keys = ["pred_logits", "presence_logit_dec", "pred_boxes"]
+        if return_masks:
+            keys.append("pred_masks")
+        results = []
+        for index, (height, width) in enumerate(zip(heights, widths, strict=True)):
+            per_image = {key: outputs[key][index:index + 1] for key in keys}
+            results.append(self._postprocess_grounding(
+                {"original_height": height, "original_width": width},
+                per_image, return_masks=return_masks, prune_masks=False,
+            ))
+        return results
+
     def clear_text_cache(self):
         """Clear cached text embeddings after changing model weights or precision."""
         self._text_cache.clear()
@@ -270,6 +321,12 @@ class Sam3Processor:
             **options,
         )
 
+        return self._postprocess_grounding(
+            state, outputs, return_masks=return_masks, prune_masks=prune_masks,
+        )
+
+    def _postprocess_grounding(self, state, outputs, *, return_masks, prune_masks):
+        """Apply identical per-image selection, pixel geometry and mask resizing."""
         probabilities = detection_probabilities(outputs)
         selected = outputs.get("mask_query_indices")
         if selected is None:

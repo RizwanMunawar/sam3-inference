@@ -250,6 +250,16 @@ jobs:
             --device cpu --source assets/images/dogs.jpg --prompt dog --conf 0.3 \
             --warmup 1 --repeats 2 --task all --preset 1008:fp32 --preset 672:fp32 \
             | tee inference-results/cpu-speed-comparison.txt
+      - name: Check batched full-resolution inference parity
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p inference-results
+          python -I benchmarks/batch_inference.py --weights "$SAM3_TEST_CHECKPOINT" \
+            --device cpu --threads 4 --source assets/images/dogs.jpg assets/images/apples.jpg \
+            --prompt dog --prompt apple --conf 0.3 --warmup 0 --repeats 1 --batch-size 1 2 \
+            | tee inference-results/cpu-batch-comparison.txt
       - name: Upload real inference predictions
         uses: actions/upload-artifact@v4
         if: always()
