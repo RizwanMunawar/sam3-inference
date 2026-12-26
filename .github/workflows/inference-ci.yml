@@ -104,6 +104,32 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write(f"SAM3_TEST_CHECKPOINT={path}\n")
           PY
+      - name: Test installed CLI with real checkpoint
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          python -I -m sam3_inference predict assets/images/dogs.jpg \
+            --model "$SAM3_TEST_CHECKPOINT" --device cpu --prompt dog --conf 0.3 \
+            --output inference-results/cli-dogs.png --json inference-results/cli-dogs.json \
+            --mask-output inference-results/cli-dogs.npz --yolo inference-results/cli-dogs.txt
+          python -I - <<'PY'
+          import json
+          from pathlib import Path
+          import numpy as np
+          from PIL import Image
+
+          root = Path("inference-results")
+          data = json.loads((root / "cli-dogs.json").read_text())
+          assert data["labels"] and set(data["labels"]) == {"dog"}
+          assert len(data["boxes_xyxy"]) == len(data["scores"]) == len(data["labels"])
+          with np.load(root / "cli-dogs.npz") as output:
+              masks = output["masks"]
+              assert masks.dtype == np.bool_
+              assert masks.shape == (len(data["labels"]), data["height"], data["width"])
+          with Image.open(root / "cli-dogs.png") as annotated:
+              assert annotated.size == (data["width"], data["height"])
+          assert (root / "cli-dogs.txt").read_text().strip()
+          PY
       - name: Run real checkpoint inference
         env:
           HF_HUB_OFFLINE: "1"
