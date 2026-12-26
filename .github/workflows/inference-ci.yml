@@ -216,6 +216,15 @@ jobs:
                       torch.testing.assert_close(multi.scores[keep], single.scores)
                       torch.testing.assert_close(multi.masks[keep], single.masks, rtol=0, atol=0)
 
+                  # Image sessions must preserve full-resolution outputs across calls.
+                  with model.prepare(source) as session:
+                      for query, expected in ((prompt, result), (other_prompt, other), (prompt, result)):
+                          prepared = session.predict(query, conf=CONFIDENCE)
+                          assert prepared.labels == expected.labels
+                          torch.testing.assert_close(prepared.boxes, expected.boxes)
+                          torch.testing.assert_close(prepared.scores, expected.scores)
+                          torch.testing.assert_close(prepared.masks, expected.masks, rtol=0, atol=0)
+
                   labels = multi.save_yolo(artifact_dir / f"{stem}-multi-prompt.txt")
                   lines = labels.read_text().splitlines()
                   assert lines, "No YOLO labels exported"

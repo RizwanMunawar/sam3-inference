@@ -132,33 +132,23 @@ class SAM3:
         Class IDs follow input prompt order. Opt-in prune_masks decodes only
         accepted instance queries; mask edges may differ by floating-point rounding.
         """
-        names = (prompts,) if isinstance(prompts, str) else tuple(prompts)
-        if not names or any(not isinstance(p, str) or not p.strip() for p in names):
-            raise ValueError("Provide at least one non-empty text prompt")
-        names = tuple(p.strip() for p in names)
-        if len(set(names)) != len(names):
-            raise ValueError("Prompts must be unique")
-        if not 0 <= conf <= 1:
-            raise ValueError("conf must be between 0 and 1")
-        if type(return_masks) is not bool or type(prune_masks) is not bool:
-            raise TypeError("return_masks and prune_masks must be boolean")
-        if prune_masks and not return_masks:
-            raise ValueError("prune_masks requires return_masks=True")
-
-        if isinstance(source, (str, Path)):
-            with Image.open(source) as opened:
-                image = opened.convert("RGB")
-        elif isinstance(source, Image.Image):
-            image = source.convert("RGB")
-        elif isinstance(source, np.ndarray):
-            if source.dtype != np.uint8 or source.ndim != 3 or source.shape[2] != 3:
-                raise ValueError("NumPy images must be uint8 RGB arrays of shape (H, W, 3)")
-            image = Image.fromarray(source)
-        else:
-            raise TypeError("source must be an image path, PIL image, or RGB NumPy array")
-
-        self.processor.set_confidence_threshold(conf)
+        names = _validate_prediction_options(prompts, conf, return_masks, prune_masks)
+        image = _load_image(source)
         state = self.processor.set_image(image)
+        return self._predict_prepared(image, state, names, conf, return_masks, prune_masks)
+
+    def prepare(self, source) -> "ImageSession":
+        """Encode an image once for repeated, independent text-prompt queries.
+
+        Holds image features on the model device until closed. Use with
+        unchanged model weights, device and precision; calls on one model
+        must be sequential (not thread-safe).
+        """
+        image = _load_image(source).copy()
+        return ImageSession(self, image, self.processor.set_image(image))
+
+    def _predict_prepared(self, image, state, names, conf, return_masks, prune_masks):
+        self.processor.set_confidence_threshold(conf)
         boxes, masks, scores, class_ids = [], [], [], []
         for idx, prompt in enumerate(names):
             self.processor.reset_all_prompts(state)
@@ -185,3 +175,72 @@ class SAM3:
             class_ids=merge(class_ids),
             names=names,
         )
+
+
+class ImageSession:
+    """Reusable image features for interactive text queries on one image.
+
+    Results use the same grounding and mask decoder as SAM3.predict.
+    A session owns its feature state and must be closed to release it.
+    """
+
+    def __init__(self, model, image, state):
+        self._model = model
+        self._image = image
+        self._state = state
+
+    def predict(self, prompts, conf=0.5, *, return_masks=True, prune_masks=False):
+        """Run new prompts without recomputing the visual backbone."""
+        if self._state is None:
+            raise RuntimeError("Image session is closed")
+        names = _validate_prediction_options(prompts, conf, return_masks, prune_masks)
+        # Grounding overwrites prompt fields and results. Start from a fresh
+        # mapping each time while sharing the immutable vision tensors.
+        state = dict(self._state)
+        state["backbone_out"] = dict(self._state["backbone_out"])
+        return self._model._predict_prepared(
+            self._image.copy(), state, names, conf, return_masks, prune_masks,
+        )
+
+    def close(self):
+        """Release references to the device-resident image features."""
+        self._state = self._image = self._model = None
+
+    def __enter__(self):
+        if self._state is None:
+            raise RuntimeError("Image session is closed")
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+
+def _validate_prediction_options(prompts, conf, return_masks, prune_masks):
+    names = (prompts,) if isinstance(prompts, str) else tuple(prompts)
+    if not names or any(not isinstance(p, str) or not p.strip() for p in names):
+        raise ValueError("Provide at least one non-empty text prompt")
+    names = tuple(p.strip() for p in names)
+    if len(set(names)) != len(names):
+        raise ValueError("Prompts must be unique")
+    if not 0 <= conf <= 1:
+        raise ValueError("conf must be between 0 and 1")
+    if type(return_masks) is not bool or type(prune_masks) is not bool:
+        raise TypeError("return_masks and prune_masks must be boolean")
+    if prune_masks and not return_masks:
+        raise ValueError("prune_masks requires return_masks=True")
+    return names
+
+
+def _load_image(source):
+    if isinstance(source, (str, Path)):
+        with Image.open(source) as opened:
+            image = opened.convert("RGB")
+    elif isinstance(source, Image.Image):
+        image = source.convert("RGB")
+    elif isinstance(source, np.ndarray):
+        if source.dtype != np.uint8 or source.ndim != 3 or source.shape[2] != 3:
+            raise ValueError("NumPy images must be uint8 RGB arrays of shape (H, W, 3)")
+        image = Image.fromarray(source)
+    else:
+        raise TypeError("source must be an image path, PIL image, or RGB NumPy array")
+    return image
