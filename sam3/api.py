@@ -116,6 +116,23 @@ class SAM3:
     def __call__(self, source, prompts, **kwargs):
         return self.predict(source, prompts, **kwargs)
 
+    def predict_batch(
+        self, sources, prompts, conf=0.5, *, batch_size=2,
+        return_masks=True, stream=False,
+    ):
+        """Batch image inference with shared text prompts and original-size results.
+
+        Accept an iterable of image paths, PIL images or RGB uint8 arrays.
+        Return a list in source order, or a lazy iterator when stream=True.
+        Only batch_size images are encoded at once. Full masks are the
+        default; batch_size=1 uses the ordinary single-image path.
+        """
+        from .batch import predict_batch
+        return predict_batch(
+            self, sources, prompts, conf, batch_size=batch_size,
+            return_masks=return_masks, stream=stream,
+        )
+
     def predict(
         self,
         source: Union[str, Path, Image.Image, np.ndarray],
