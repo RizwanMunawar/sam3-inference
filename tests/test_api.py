@@ -14,7 +14,7 @@ from sam3 import SAM3, Results
 def model(monkeypatch):
     monkeypatch.setattr("sam3.api.build_sam3_image_model", Mock())
     processor = Mock()
-    processor.set_image.return_value = {}
+    processor.set_image.return_value = {"backbone_out": {"vision": object()}}
     processor.set_text_prompt.side_effect = lambda prompt, state: {
         "boxes": torch.tensor([[1., 1., 4., 4.]]),
         "masks": torch.ones((1, 1, 6, 8), dtype=torch.bool),
@@ -188,3 +188,49 @@ def test_pruned_masks_option_is_forwarded(model):
         model.predict(Image.new("RGB", (8, 6)), "dog", return_masks=False, prune_masks=True)
     with pytest.raises(TypeError, match="boolean"):
         model.predict(Image.new("RGB", (8, 6)), "dog", return_masks=1)
+
+
+def test_prepared_image_matches_normal_predictions_and_reuses_features(model):
+    image = Image.new("RGB", (8, 6))
+    baseline = model.predict(image, ["dog", "cat"])
+    model.processor.set_image.reset_mock()
+    model.processor.set_text_prompt.reset_mock()
+    with model.prepare(image) as session:
+        result = session.predict(["dog", "cat"])
+        again = session.predict("cat", conf=0.2)
+        assert result.names == baseline.names
+        for field in ("boxes", "scores", "masks", "class_ids"):
+            torch.testing.assert_close(getattr(result, field), getattr(baseline, field))
+        assert again.labels == ["cat"]
+        model.processor.set_image.assert_called_once()
+        assert model.processor.set_text_prompt.call_count == 3
+        model.processor.set_confidence_threshold.assert_called_with(0.2)
+    with pytest.raises(RuntimeError, match="closed"):
+        session.predict("dog")
+    session.close()
+
+
+def test_prepared_sessions_isolate_state_and_source(model):
+    model.processor.set_image.side_effect = lambda image: {
+        "backbone_out": {"vision": object()}, "original_width": image.width,
+    }
+    def predict(prompt, state, **options):
+        assert "language_features" not in state["backbone_out"]
+        state["backbone_out"]["language_features"] = prompt
+        output = {"boxes": torch.tensor([[1., 1., 4., 4.]]), "scores": torch.tensor([0.9])}
+        if options.get("return_masks", True):
+            output["masks"] = torch.ones((1, 1, 6, 8), dtype=torch.bool)
+        return output
+    model.processor.set_text_prompt.side_effect = predict
+    image = Image.new("RGB", (8, 6), "red")
+    with model.prepare(image) as first, model.prepare(Image.new("RGB", (8, 6), "blue")) as second:
+        image.putpixel((0, 0), (0, 0, 0))
+        result = first.predict("dog", return_masks=False)
+        assert result.masks is None
+        assert result.image.getpixel((0, 0)) == (255, 0, 0)
+        result.image.putpixel((0, 0), (0, 0, 0))
+        assert second.predict("cat").image.getpixel((0, 0)) == (0, 0, 255)
+        assert first.predict("bird", prune_masks=True).image.getpixel((0, 0)) == (255, 0, 0)
+        assert model.processor.set_image.call_count == 2
+        with pytest.raises(ValueError):
+            first.predict("")
