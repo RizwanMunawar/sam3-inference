@@ -3,6 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.7-EE4B2B?logo=pytorch&logoColor=white)
 [![Inference CI](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml)
+[![Package CI](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/package-ci.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/package-ci.yml)
 [![Hugging Face weights](https://img.shields.io/badge/Hugging%20Face-SAM3-yellow?logo=huggingface)](https://huggingface.co/facebook/sam3)
 [![GitHub stars](https://img.shields.io/github/stars/RizwanMunawar/sam3-inference)](https://github.com/RizwanMunawar/sam3-inference/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/RizwanMunawar/sam3-inference)](https://github.com/RizwanMunawar/sam3-inference/forks)
@@ -31,24 +32,57 @@ python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://downl
 
 For other configurations, see the [PyTorch installation guide](https://pytorch.org/get-started/locally/).
 
+Install directly from GitHub (no repository checkout needed):
+
+```bash
+python -m pip install "sam3-inference @ git+https://github.com/RizwanMunawar/sam3-inference.git"
+```
+
+The distribution and CLI are named `sam3-inference`. Both `from sam3_inference import SAM3` and the existing `from sam3 import SAM3` work. Use a dedicated virtual environment: the bundled `sam3` namespace is not meant to be installed alongside the upstream SAM 3 package.
+
+For local development:
+
 ```bash
 git clone https://github.com/RizwanMunawar/sam3-inference.git
 cd sam3-inference
-python -m pip install -e .
+python -m pip install -e ".[dev]"
 ```
 
-Request access to [SAM 3 weights on Hugging Face](https://huggingface.co/facebook/sam3) and download `sam3.pt` to the repository directory. Alternatively, authenticate with Hugging Face and use `SAM3()` to download the default checkpoint.
+The project can also be built as a wheel and source distribution using `python -m build` (install `build` first). Install the wheel with `python -m pip install dist/*.whl`. These packages contain the tokenizer but not the model checkpoints.
+
+Request access to [SAM 3 weights on Hugging Face](https://huggingface.co/facebook/sam3) and download `sam3.pt` to a location of your choice. Alternatively, authenticate with Hugging Face and use `SAM3()` to download the default checkpoint.
+
+## Command line
+
+Once installed, the CLI works from any directory.
+
+```bash
+sam3-inference --version
+sam3-inference --help
+
+# Segmentation
+sam3-inference predict image.jpg --model sam3.pt --prompt person --output person.png
+
+# Detection only, with YOLO labels and structured JSON
+sam3-inference predict image.jpg --model sam3.pt --prompt car --prompt truck \
+    --device cpu --detect-only --yolo labels.txt --json detections.json
+
+# Export full binary masks for programmatic use
+sam3-inference predict image.jpg --model sam3.pt --prompt dog --mask-output masks.npz
+```
+
+Use `python -m sam3_inference` (or `python -m sam3`) if the console script is not on your PATH. The default output is `outputs/<image-stem>-sam3.png`; raw mask export stores a boolean `masks` array in an NPZ file. Run `sam3-inference predict --help` for all flags. If the checkpoint is omitted, the model uses Hugging Face authentication and its standard cache.
 
 ## Image inference
 
 ```python
-from sam3 import SAM3
+from sam3_inference import SAM3
 
 model = SAM3("sam3.pt")
-results = model.predict("assets/images/dogs.jpg", prompts="dog", conf=0.5)
+results = model.predict("image.jpg", prompts="dog", conf=0.5)
 
 print(results.boxes, results.masks, results.scores, results.labels)
-results.save("outputs/dogs.jpg", alpha=0.35, line_width=2, font_size=16)
+results.save("outputs/image.jpg", alpha=0.35, line_width=2, font_size=16)
 ```
 
 The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XYXY; masks are boolean tensors of shape `(N, H, W)`.
@@ -61,7 +95,7 @@ Reuse the loaded model and skip segmentation when only boxes are needed:
 
 ```python
 results = model.predict(
-    "assets/images/zoo.jpg",
+    "zoo.jpg",
     prompts=["zebra", "giraffe"],
     return_masks=False,
 )
@@ -76,7 +110,7 @@ In detection-only mode, `results.masks` is `None`. YOLO export writes normalized
 Install video dependencies on a CUDA-enabled system:
 
 ```bash
-python -m pip install -e ".[video]"
+python -m pip install "sam3-inference[video] @ git+https://github.com/RizwanMunawar/sam3-inference.git"
 ```
 
 ```python
@@ -84,6 +118,12 @@ from sam3 import SAM3Video
 
 tracker = SAM3Video("sam3.pt")
 tracker.save_video("input.mp4", prompts="person", filename="outputs/tracked.mp4")
+```
+
+Or use the CLI:
+
+```bash
+sam3-inference track input.mp4 --model sam3.pt --prompt person --output tracked.mp4
 ```
 
 Use `tracker.track()` for per-frame masks, boxes, scores, and native IDs. Native temporal tracking uses one text prompt per session and one CUDA GPU. Exhaust or close the iterator before another video. Annotated MP4 output has no audio.

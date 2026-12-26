@@ -1,0 +1,3 @@
+include LICENSE README.md
+recursive-include sam3/assets *.gz
+global-exclude *.pt *.pth *.ckpt *.safetensors
