@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Release tag to verify before publication
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -15,6 +21,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -63,6 +72,41 @@ jobs:
           assert any(ep.name == "sam3-inference" for ep in dist.entry_points)
           assert "torch" not in sys.modules
           assert "sam3" not in sys.modules
+          PY
+      - name: Verify release tag and distribution version
+        if: ${{ github.event_name == 'release' }}
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python - <<'PY'
+          import os
+          from email.parser import BytesParser
+          from pathlib import Path
+          from tarfile import open as open_tar
+          from zipfile import ZipFile
+          from packaging.utils import canonicalize_name
+          from packaging.version import Version
+
+          wheels = list(Path("dist").glob("*.whl"))
+          sources = list(Path("dist").glob("*.tar.gz"))
+          assert len(wheels) == len(sources) == 1, "Expected exactly one wheel and sdist"
+          with ZipFile(wheels[0]) as archive:
+              metadata = BytesParser().parsebytes(archive.read(
+                  next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+              ))
+          with open_tar(sources[0], "r:gz") as archive:
+              info = next(member for member in archive.getmembers()
+                          if member.name.count("/") == 1 and member.name.endswith("/PKG-INFO"))
+              source_metadata = BytesParser().parsebytes(archive.extractfile(info).read())
+
+          assert canonicalize_name(metadata["Name"]) == "sam3-inference", "Unexpected project name"
+          assert canonicalize_name(source_metadata["Name"]) == "sam3-inference"
+          version = Version(metadata["Version"])
+          assert version == Version(source_metadata["Version"]), "Wheel and sdist versions differ"
+          assert not (version.is_prerelease or version.is_devrelease or version.local), "Not a stable version"
+          assert os.environ["RELEASE_TAG"] == f"v{version}", "Release tag must match package version"
+          print(f"Verified release v{version} from main history")
           PY
       - uses: actions/upload-artifact@v4
         with:

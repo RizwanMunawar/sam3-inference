@@ -32,7 +32,13 @@ python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://downl
 
 For other configurations, see the [PyTorch installation guide](https://pytorch.org/get-started/locally/).
 
-Install directly from GitHub (no repository checkout needed):
+After the first official PyPI release, install with:
+
+```bash
+python -m pip install sam3-inference
+```
+
+Until that release is published, install directly from GitHub (no repository checkout needed):
 
 ```bash
 python -m pip install "sam3-inference @ git+https://github.com/RizwanMunawar/sam3-inference.git"
@@ -154,6 +160,25 @@ python benchmarks/image_inference.py --device cpu --task all --preset 1008:fp32 
 python benchmarks/image_inference.py --device cuda --task all --preset 672:bf16
 python benchmarks/render_masks.py
 ```
+
+## Publishing to PyPI (maintainers)
+
+Releases are published through GitHub Actions using [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/), without a long-lived PyPI API token. Ordinary PRs and pushes do not publish anything.
+
+One-time setup:
+
+1. In your PyPI account, open [Publishing](https://pypi.org/manage/account/publishing/). If the project does not exist yet, add a pending GitHub publisher; otherwise configure a publisher on the existing project you own.
+2. Use project name `sam3-inference`, owner `RizwanMunawar`, repository `sam3-inference`, workflow filename `publish-pypi.yml`, and environment `pypi`. Confirm that the PyPI project name is available or owned by you.
+3. Create the `pypi` environment in GitHub repository settings; restrict deployment to release tags and add required approval if desired.
+
+For each release:
+
+1. Update `__version__` in `sam3/__init__.py` and merge the change into `main`.
+2. Confirm the package and inference CI checks pass.
+3. Publish a GitHub release from `main` with a matching version tag (for example, `v0.1.0`).
+4. The workflow rebuilds, validates and installs the release distributions, checks the version and commit ancestry, and publishes the verified wheel and source distribution to PyPI.
+
+Pre-releases, unmerged branch commits, mismatched version tags, and failed package checks cannot publish through the workflow. Use a new version for each PyPI release.
 
 ## License
 
