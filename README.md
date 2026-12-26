@@ -71,6 +71,29 @@ results.save_yolo("outputs/zoo.txt")
 
 In detection-only mode, `results.masks` is `None`. YOLO export writes normalized detection boxes, not segmentation polygons. Class IDs follow prompt order; review labels before training.
 
+### COCO detection and segmentation export
+
+Export lossless instance masks as compressed COCO RLE (including holes and disconnected regions), or export boxes only. Prediction JSON contains confidence scores and is suitable for evaluation with pycocotools.
+
+```python
+results = model.predict("assets/images/zoo.jpg", prompts=["zebra", "giraffe"])
+categories = {"zebra": 1, "giraffe": 2}
+results.save_coco("outputs/predictions.json", image_id=1, categories=categories)
+# Use task="detect" for detection-only predictions.
+```
+
+For multiple images, build a COCO auto-annotation dataset with consistent category IDs, unique image IDs, segmentation masks, bounding boxes and areas:
+
+```python
+from sam3.coco import CocoDataset
+
+dataset = CocoDataset(categories, task="segment")
+dataset.add(results, "zoo.jpg", image_id=1)
+dataset.save("outputs/annotations.json")
+```
+
+Pass the same category mapping across images, even if prompt order changes. Negative images with zero detections are retained. Segmentation prediction rows omit detector boxes so COCO evaluation calculates mask-derived area and bounding boxes. Review pseudo-labels before training; source images are not copied.
+
 ## Native video tracking
 
 Install video dependencies on a CUDA-enabled system:
