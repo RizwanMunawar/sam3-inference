@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=61", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sam3"
+name = "sam3-inference"
 dynamic = ["version"]
-description = "Inference-focused SAM3 (Segment Anything Model 3) implementation"
+description = "Developer-friendly SAM 3 image inference, annotation, and video tracking"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = {file = "LICENSE"}
+license = "LicenseRef-SAM"
+license-files = ["LICENSE"]
 authors = [
     {name = "Meta AI Research"}
 ]
@@ -36,6 +37,9 @@ dependencies = [
     "einops",
 ]
 
+[project.scripts]
+sam3-inference = "sam3_inference.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov"]
 video = ["opencv-python<4.12", "decord", "scipy", "scikit-image", "psutil"]
@@ -47,7 +51,7 @@ visualization = ["matplotlib", "pandas", "scikit-image", "scikit-learn", "opencv
 "Upstream SAM3" = "https://github.com/facebookresearch/sam3"
 
 [tool.setuptools.packages.find]
-include = ["sam3*"]
+include = ["sam3", "sam3.*", "sam3_inference", "sam3_inference.*"]
 namespaces = true
 
 [tool.setuptools.package-data]

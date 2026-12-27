@@ -1,0 +1,38 @@
+name: Publish PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify release distributions
+    if: ${{ github.repository == 'RizwanMunawar/sam3-inference' && github.event.release.prerelease == false }}
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      release_tag: ${{ github.event.release.tag_name }}
+
+  publish:
+    name: Upload verified distributions to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/sam3-inference/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sam3-inference-distributions
+          path: dist/
+      - name: Publish with PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
