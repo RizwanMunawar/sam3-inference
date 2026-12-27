@@ -55,6 +55,27 @@ The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XY
 
 Customize overlays using `show_boxes`, `show_masks`, `show_labels`, `show_conf`, `alpha`, `line_width`, and `font_size`. Use `results.plot()` for an annotated PIL image.
 
+### Interactive prompts without re-encoding
+
+For interactive labeling tools, search interfaces, or repeated queries on the same image, prepare it once:
+
+```python
+with model.prepare("assets/images/zoo.jpg") as session:
+    zebras = session.predict("zebra")
+    giraffes = session.predict("giraffe", conf=0.4)
+    boxes = session.predict(["zebra", "giraffe"], return_masks=False)
+```
+
+The session reuses the visual backbone features, not predictions. Each call runs the same grounding and mask decoder as `predict()`, at the original resolution and precision. The first preparation still pays the full image-backbone cost; subsequent calls avoid it. For a known list of prompts, a single `predict(..., prompts=[...])` already reuses image features.
+
+Close the session (or use `with`) to release its feature tensors. Sessions retain device memory and are only valid while the model weights, device and precision stay unchanged. Calls on a shared model are sequential, not thread-safe.
+
+Compare repeated queries and verify prediction parity on your CPU or GPU:
+
+```bash
+python benchmarks/image_session.py --device cpu --prompt dog --prompt "white dog"
+```
+
 ## Detection and auto-annotation
 
 Reuse the loaded model and skip segmentation when only boxes are needed:
