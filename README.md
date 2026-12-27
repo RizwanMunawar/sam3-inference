@@ -55,6 +55,27 @@ The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XY
 
 Customize overlays using `show_boxes`, `show_masks`, `show_labels`, `show_conf`, `alpha`, `line_width`, and `font_size`. Use `results.plot()` for an annotated PIL image.
 
+### Interactive prompts without re-encoding
+
+For interactive labeling tools, search interfaces, or repeated queries on the same image, prepare it once:
+
+```python
+with model.prepare("assets/images/zoo.jpg") as session:
+    zebras = session.predict("zebra")
+    giraffes = session.predict("giraffe", conf=0.4)
+    boxes = session.predict(["zebra", "giraffe"], return_masks=False)
+```
+
+The session reuses the visual backbone features, not predictions. Each call runs the same grounding and mask decoder as `predict()`, at the original resolution and precision. The first preparation still pays the full image-backbone cost; subsequent calls avoid it. For a known list of prompts, a single `predict(..., prompts=[...])` already reuses image features.
+
+Close the session (or use `with`) to release its feature tensors. Sessions retain device memory and are only valid while the model weights, device and precision stay unchanged. Calls on a shared model are sequential, not thread-safe.
+
+Compare repeated queries and verify prediction parity on your CPU or GPU:
+
+```bash
+python benchmarks/image_session.py --device cpu --prompt dog --prompt "white dog"
+```
+
 ## Batch inference
 
 Run several images through the visual backbone and text-conditioned grounding heads together. Each image gets its own `Results` with masks at the original image dimensions, confidence scores and prompt-order class IDs.
@@ -102,6 +123,29 @@ results.save_yolo("outputs/zoo.txt")
 ```
 
 In detection-only mode, `results.masks` is `None`. YOLO export writes normalized detection boxes, not segmentation polygons. Class IDs follow prompt order; review labels before training.
+
+### COCO detection and segmentation export
+
+Export lossless instance masks as compressed COCO RLE (including holes and disconnected regions), or export boxes only. Prediction JSON contains confidence scores and is suitable for evaluation with pycocotools.
+
+```python
+results = model.predict("assets/images/zoo.jpg", prompts=["zebra", "giraffe"])
+categories = {"zebra": 1, "giraffe": 2}
+results.save_coco("outputs/predictions.json", image_id=1, categories=categories)
+# Use task="detect" for detection-only predictions.
+```
+
+For multiple images, build a COCO auto-annotation dataset with consistent category IDs, unique image IDs, segmentation masks, bounding boxes and areas:
+
+```python
+from sam3.coco import CocoDataset
+
+dataset = CocoDataset(categories, task="segment")
+dataset.add(results, "zoo.jpg", image_id=1)
+dataset.save("outputs/annotations.json")
+```
+
+Pass the same category mapping across images, even if prompt order changes. Negative images with zero detections are retained. Segmentation prediction rows omit detector boxes so COCO evaluation calculates mask-derived area and bounding boxes. Review pseudo-labels before training; source images are not copied.
 
 ## Native video tracking
 
