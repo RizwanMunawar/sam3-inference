@@ -295,3 +295,47 @@ def test_grounding_skips_or_prunes_segmentation_head():
     pruned = Sam3Image.forward_grounding(*args, mask_filter_threshold=1.0)
     assert pruned["mask_query_indices"].numel() == 0
     model._run_segmentation_heads.assert_not_called()
+
+
+
+def test_batched_grounding_uses_independent_queries_and_original_sizes(processor):
+    images = [Image.new("RGB", (20, 12)), Image.new("RGB", (5, 7))]
+    state = processor.set_image_batch(images)
+    model = processor.model
+    model.forward_grounding.return_value = {
+        "pred_boxes": torch.tensor([
+            [[0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 1., 1.]],
+            [[0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 1., 1.]],
+        ]),
+        "pred_logits": torch.tensor([[[10.], [-10.]], [[-10.], [10.]]]),
+        "presence_logit_dec": torch.tensor([[10.], [10.]]),
+        "pred_masks": torch.tensor([
+            [[[10., 10.], [10., 10.]], [[-10., -10.], [-10., -10.]]],
+            [[[-10., -10.], [-10., -10.]], [[10., 10.], [10., 10.]]],
+        ]),
+    }
+    results = processor.set_text_prompt_batch("dog", state)
+    model.backbone.forward_image.assert_called_once()
+    model.backbone.forward_text.assert_called_once()
+    model.forward_grounding.assert_called_once()
+    model._get_dummy_prompt.assert_called_once_with(num_prompts=2)
+    stage = model.forward_grounding.call_args.kwargs["find_input"]
+    assert stage.img_ids.tolist() == [0, 1]
+    assert stage.text_ids.tolist() == [0, 0]
+    assert "language_features" not in state["backbone_out"]
+    torch.testing.assert_close(results[0]["boxes"], torch.tensor([[5., 3., 15., 9.]]))
+    torch.testing.assert_close(results[1]["boxes"], torch.tensor([[0., 0., 5., 7.]]))
+    assert results[0]["masks"].shape == (1, 1, 12, 20)
+    assert results[1]["masks"].shape == (1, 1, 7, 5)
+    assert all(result["masks"].all() for result in results)
+
+    model.forward_grounding.return_value.pop("pred_masks")
+    processor.set_confidence_threshold(1.0)
+    empty = processor.set_text_prompt_batch("cat", state, return_masks=False)
+    assert model.forward_grounding.call_args.kwargs["return_masks"] is False
+    assert all(result["boxes"].shape == (0, 4) and "masks" not in result for result in empty)
+
+
+def test_batched_grounding_requires_prepared_batch(processor):
+    with pytest.raises(ValueError, match="set_image_batch"):
+        processor.set_text_prompt_batch("dog", {})
