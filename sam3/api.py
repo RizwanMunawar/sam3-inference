@@ -62,6 +62,16 @@ class Results:
         self.plot(**kwargs).save(path)
         return path
 
+    def to_coco(self, image_id, *, categories=None, task="segment"):
+        """Return JSON-safe COCO prediction rows with pixel geometry and scores."""
+        from .coco import prediction_rows
+        return prediction_rows(self, image_id, categories=categories, task=task)
+
+    def save_coco(self, filename="sam3_results.json", *, image_id, categories=None, task="segment"):
+        """Write COCO prediction JSON; use task="detect" for boxes-only results."""
+        from .coco import write_json
+        return write_json(filename, self.to_coco(image_id, categories=categories, task=task))
+
     def save_yolo(self, filename="sam3_results.txt"):
         """Write YOLO detection annotations and return the output path.
 
