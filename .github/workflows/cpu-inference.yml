@@ -1,6 +1,9 @@
 name: CPU inference comparison
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
@@ -10,11 +13,15 @@ permissions:
 
 concurrency:
   group: daily-cpu-inference-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   compare:
-    if: github.ref == 'refs/heads/main'
+    # Fork pull requests cannot access the gated checkpoint secret.
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -201,6 +208,28 @@ jobs:
               revision=os.environ["GITHUB_SHA"], date=datetime.now(timezone.utc).date().isoformat())
           Path("cpu-results.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
           print(json.dumps(report, indent=2))
+
+          # Show the same comparison in the PR check without committing to its
+          # branch or pushing unmerged PR measurements to the public README.
+          lines = [
+              "## CPU inference comparison",
+              "",
+              "| Image | Prompt | Original SAM 3 (ms) | This Repo (ms) | Speedup | Output agreement |",
+              "| --- | --- | ---: | ---: | ---: | --- |",
+          ]
+          for row in rows:
+              old, new = row["original_ms"], row["optimized_ms"]
+              agreement = f"{row['original_count']}/{row['optimized_count']} objects"
+              if row["min_iou"] is not None:
+                  agreement += f", min IoU {row['min_iou']:.4f}"
+              agreement += " (match)" if row["agrees"] else " (check)"
+              lines.append(f"| {row['image']} | {row['prompt']} | {old:,.1f} | {new:,.1f} | {old/new:.2f}× | {agreement} |")
+          lines += ["", f"Runner: ubuntu-latest · {cpu} · 4 threads · PyTorch {torch.__version__}.",
+              "FP32, 1008 px, confidence 0.3, text cache disabled; median of 3 after 1 warmup.",
+              f"Compared revision: `{report['revision']}`; upstream: `{report['baseline']}`.",
+              "Counts are original/optimized. Agreement requires min mask IoU ≥ 0.995, boxes within 0.1 px and scores within 0.001."]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -282,6 +311,10 @@ jobs:
           PY
       - name: Commit README directly to main
         run: |
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "Main advanced during comparison; the newer main run will publish its own results."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md
@@ -289,5 +322,5 @@ jobs:
             echo "README is already up to date."
             exit 0
           fi
-          git commit -m "docs: update daily CPU inference comparison"
+          git commit -m "docs: update CPU inference comparison"
           git push origin HEAD:main

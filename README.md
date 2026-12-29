@@ -20,10 +20,10 @@ https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 <!-- cpu-inference-results:start -->
 | Image | Prompt | Original SAM 3 (ms) | This Repo (ms) | Speedup | Output agreement |
 | --- | --- | ---: | ---: | ---: | --- |
-| Pending first daily run | — | — | — | — | — |
+| Pending first comparison | — | — | — | — | — |
 <!-- cpu-inference-results:end -->
 
-Updated daily on a GitHub-hosted CPU runner using the same checkpoint, resolution, and confidence threshold. Results compare full-mask inference on three sample images; output agreement is not a dataset-level accuracy evaluation.
+Updated daily and after pushes to `main` on a GitHub-hosted CPU runner using the same checkpoint, resolution, and confidence threshold. Same-repository pull requests run the comparison and display their results in the GitHub Actions job summary; only main-branch runs update this table. Results compare full-mask inference on three sample images; output agreement is not a dataset-level accuracy evaluation.
 
 ## Installation
 
