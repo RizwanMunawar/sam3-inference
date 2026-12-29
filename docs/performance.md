@@ -2,7 +2,7 @@
 
 ## What changed
 
-- Retain unpadded 24×24 visual token windows across adjacent local attention blocks in eval/no-grad mode. The global-attention blocks still see the full grid; training and padded shapes use the original code.
+- Experimental (off by default): retain unpadded 24×24 visual token windows across adjacent local attention blocks in eval/no-grad mode. The global-attention blocks still see the full grid; training and padded shapes use the original code.
 - Keep all neck parameters for checkpoint compatibility, but avoid computing the lowest-resolution features immediately removed by the visual-language backbone.
 - Use scaled-dot-product attention in the decoder when attention weights are not returned to a caller in eval mode. Avoid an unnecessary presence score clone and redundant image conversion/normalization allocation.
 - Eager image construction no longer precomputes positional grids for unrelated strides. Compile-mode initialization retains its original precomputation.
@@ -21,6 +21,8 @@ PyTorch 2.7.0+cpu, four intra-op threads, 1008×1008 input, randomly initialized
 | Maximum absolute feature difference | — | 6.26e-7 |
 
 CPU profile of the optimized path: attention 46.3%, linear GEMM 28.1%, oneDNN convolution 8.4%, tensor copies 7.2% of self CPU time. The actual speed depends on hardware and model workload; this small experiment does not establish a multi-fold end-to-end speedup.
+
+A follow-up full-size random-weight visual encoder experiment (32 blocks, 1024 channels, four CPU threads) recorded one original and one optimized pass: 58.15 s vs 63.10 s (0.92×), with a maximum final feature difference of 0.0. These single-pass timings are order-sensitive and do not establish a regression or speedup conclusively. Since the full-size test did not demonstrate acceleration, window reuse remains disabled by default; the profiler can enable it explicitly. FPN skipping and the decoder/allocation improvements remain active. Use `--full` in the profiler to repeat a full-size experiment.
 
 ## Runtime feasibility
 

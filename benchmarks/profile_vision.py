@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--full", action="store_true", help="Use the full 32-block, 1024-channel vision architecture")
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     device = torch.device(args.device)
@@ -24,11 +25,16 @@ def main():
     print("torch", torch.__version__, "threads", torch.get_num_threads(), "device", device)
     # SAM3's 72x72 token grid, 24x24 windows, 7 local + 1 global block;
     # 128 channels instead of 1024 for a resource-bounded benchmark.
-    vit = ViT(img_size=1008, patch_size=14, embed_dim=128, depth=8,
-              num_heads=4, mlp_ratio=4.625, window_size=24,
-              global_att_blocks=(7,), rel_pos_blocks=(), use_rope=True,
-              pretrain_img_size=336, retain_cls_token=False).eval()
-    neck = Sam3DualViTDetNeck(vit, PositionEmbeddingSine(64), 64)
+    if args.full:
+        from sam3.model_builder import _create_vision_backbone
+        neck = _create_vision_backbone(enable_inst_interactivity=False)
+        vit = neck.trunk
+    else:
+        vit = ViT(img_size=1008, patch_size=14, embed_dim=128, depth=8,
+                  num_heads=4, mlp_ratio=4.625, window_size=24,
+                  global_att_blocks=(7,), rel_pos_blocks=(), use_rope=True,
+                  pretrain_img_size=336, retain_cls_token=False).eval()
+        neck = Sam3DualViTDetNeck(vit, PositionEmbeddingSine(64), 64)
     model = SAM3VLBackbone(neck, nn.Identity(), scalp=1).eval().to(device)
     x = torch.rand(1, 3, 1008, 1008, device=device)
 

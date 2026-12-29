@@ -772,7 +772,7 @@ class ViT(nn.Module):
             self.blocks.append(block)
 
         self.return_interm_layers = return_interm_layers
-        self.reuse_windows = True
+        self.reuse_windows = False  # experimental; benchmark before enabling
         self.channel_list = (
             [embed_dim] * len(self.full_attn_ids)
             if return_interm_layers
