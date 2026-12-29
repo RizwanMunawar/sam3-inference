@@ -94,7 +94,7 @@ def draw_box_and_masks(img_cv,
     except ModuleNotFoundError as exc:
         if exc.name != "cv2":
             raise
-        raise ImportError("Install sam3[visualization] to use the OpenCV renderer") from exc
+        raise ImportError("Install sam3-inference[visualization] to use the OpenCV renderer") from exc
 
     result = img_cv.copy()
     total_objects = len(results["scores"])

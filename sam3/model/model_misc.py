@@ -199,10 +199,6 @@ def get_clones(module, N):
     return nn.ModuleList([copy.deepcopy(module) for i in range(N)])
 
 
-def get_clones_seq(module, N):
-    return nn.Sequential(*[copy.deepcopy(module) for i in range(N)])
-
-
 def get_activation_fn(activation):
     """Return an activation function given a string"""
     if activation == "relu":
@@ -211,17 +207,6 @@ def get_activation_fn(activation):
         return F.gelu
     if activation == "glu":
         return F.glu
-    raise RuntimeError(f"activation should be relu/gelu, not {activation}.")
-
-
-def get_activation_module(activation):
-    """Return an activation function given a string"""
-    if activation == "relu":
-        return nn.ReLU
-    if activation == "gelu":
-        return nn.GELU
-    if activation == "glu":
-        return nn.GLU
     raise RuntimeError(f"activation should be relu/gelu, not {activation}.")
 
 

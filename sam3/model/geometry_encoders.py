@@ -5,7 +5,6 @@ from typing import Tuple
 import torch
 import torch.nn as nn
 import torchvision
-from typing_extensions import override
 
 from .act_ckpt_utils import activation_ckpt_wrapper
 from .box_ops import box_cxcywh_to_xyxy
@@ -431,51 +430,6 @@ class MaskEncoder(nn.Module):
         masks_pos = self.position_encoding(masks).to(masks.dtype)
 
         return masks, masks_pos
-
-
-class FusedMaskEncoder(MaskEncoder):
-    """
-    Identical to memory.SimpleMaskEncoder but follows the interface of geometry_encoders.MaskEncoder.
-    We also remove the `skip_mask_sigmoid` option (to be handled outside the MaskEncoder).
-    Fuses backbone image features with mask features.
-    """
-
-    def __init__(
-        self,
-        mask_downsampler: nn.Module,
-        position_encoding: nn.Module,
-        fuser: nn.Module,
-        in_dim: int = 256,
-        out_dim: int = 256,
-    ):
-        super().__init__(mask_downsampler, position_encoding)
-        self.fuser = fuser
-        self.out_proj = nn.Identity()
-        if out_dim != in_dim:
-            self.out_proj = nn.Conv2d(in_dim, out_dim, kernel_size=1)
-        self.pix_feat_proj = nn.Conv2d(in_dim, in_dim, kernel_size=1)
-
-    @override
-    def forward(
-        self,
-        masks: torch.Tensor,
-        pix_feat: torch.Tensor,
-        **kwargs,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        masks = self.mask_downsampler(masks)
-
-        ## Fuse pix_feats and downsampled masks
-        # in case the visual features are on CPU, cast them to CUDA
-        pix_feat = pix_feat.to(masks.device)
-
-        x = self.pix_feat_proj(pix_feat)
-        x = x + masks
-        x = self.fuser(x)
-        x = self.out_proj(x)
-
-        pos = self.position_encoding(x).to(x.dtype)
-
-        return x, pos
 
 
 class SequenceGeometryEncoder(nn.Module):
