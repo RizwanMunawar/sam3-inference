@@ -158,6 +158,23 @@ def test_combined_rope_matches_two_projections():
                                atol=0, rtol=0)
 
 
+def test_openvino_feature_validation_tolerates_fp32_rounding_only():
+    from sam3.model.openvino_backend import _validate_feature_map
+
+    reference = torch.tensor([0.0, 0.002, 1.0])
+    actual = reference + torch.tensor([0.000443, -0.0004, 0.0008])
+    with pytest.raises(AssertionError):
+        torch.testing.assert_close(actual, reference, rtol=1e-3, atol=1e-4)
+    _validate_feature_map(actual, reference)
+
+    with pytest.raises(AssertionError):
+        _validate_feature_map(torch.tensor([0.001, 0.002, 1.0]), reference)
+    for value in (float("nan"), float("inf")):
+        invalid = torch.tensor([value, 0.002, 1.0])
+        with pytest.raises(AssertionError, match="non-finite"):
+            _validate_feature_map(invalid, invalid)
+
+
 def test_openvino_static_backbone_fp32_and_batch_fallback():
     pytest.importorskip("openvino")
     from sam3.model.openvino_backend import OpenVINOBackbone

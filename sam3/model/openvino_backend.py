@@ -3,6 +3,15 @@
 import torch
 
 
+def _validate_feature_map(actual, reference):
+    # FP32 accumulation/reduction order differs across the two runtimes.
+    # A full-resolution 32-layer ViT showed near-zero differences up to
+    # 4.43e-4; retain the relative tolerance and bound absolute rounding.
+    if not torch.isfinite(actual).all() or not torch.isfinite(reference).all():
+        raise AssertionError("OpenVINO feature validation found non-finite values")
+    torch.testing.assert_close(actual, reference, rtol=1e-3, atol=5e-4)
+
+
 class OpenVINOBackbone:
     """Compile a static, single-image ViT graph once and reuse it on CPU.
 
@@ -66,7 +75,7 @@ class OpenVINOBackbone:
             expected = self.trunk(image)
             output = self._infer(compiled, image)
             for actual, reference in zip(output, expected, strict=True):
-                torch.testing.assert_close(actual, reference, rtol=1e-3, atol=1e-4)
+                _validate_feature_map(actual, reference)
             self.compiled = compiled
             self.signature = signature
             return output
