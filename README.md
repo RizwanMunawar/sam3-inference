@@ -10,176 +10,80 @@
 [![License](https://img.shields.io/badge/License-SAM-blue)](LICENSE)
 ![README views](https://komarev.com/ghpvc/?username=RizwanMunawar-sam3-inference&label=README%20views&color=blue)
 
-Detect, segment, track, and annotate objects with text prompts using Meta's [SAM 3](https://github.com/facebookresearch/sam3). No custom training required.
+Speed-focused [SAM 3](https://github.com/facebookresearch/sam3) inference for text-prompted detection, segmentation, auto-annotation, and native video tracking. Original SAM 3 weights, 1008-pixel inputs, and FP32 precision are preserved by default.
 
 https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 
+## CPU inference speed
+
+[![CPU inference comparison](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/cpu-inference.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/cpu-inference.yml)
+
+<!-- cpu-inference-results:start -->
+| Image | Prompt | Original SAM 3 (ms) | SAM3 Inference (ms) | Speedup | Output agreement |
+| --- | --- | ---: | ---: | ---: | --- |
+| Pending first daily run | — | — | — | — | — |
+<!-- cpu-inference-results:end -->
+
+Updated daily on a GitHub-hosted CPU runner using the same checkpoint, resolution, and confidence threshold. Results compare full-mask inference on three sample images; output agreement is not a dataset-level accuracy evaluation.
+
 ## Installation
 
-Use Python 3.11 or 3.12. Choose the PyTorch installation for your device.
-
-**CPU:**
+Python 3.11 or 3.12 is required. Install PyTorch for your device ([installation guide](https://pytorch.org/get-started/locally/)), then install SAM3 Inference:
 
 ```bash
-python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+# CPU (for NVIDIA GPUs, install the CUDA build instead)
+pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+pip install "sam3-inference @ git+https://github.com/RizwanMunawar/sam3-inference.git"
 ```
 
-**NVIDIA GPU (CUDA 12.6):**
-
-```bash
-python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu126
-```
-
-For other configurations, see the [PyTorch installation guide](https://pytorch.org/get-started/locally/).
-
-After the first official PyPI release, install with:
-
-```bash
-python -m pip install sam3-inference
-```
-
-Until that release is published, install directly from GitHub (no repository checkout needed):
-
-```bash
-python -m pip install "sam3-inference @ git+https://github.com/RizwanMunawar/sam3-inference.git"
-```
-
-The distribution and CLI are named `sam3-inference`. The Python import namespace is `sam3`: use `from sam3 import SAM3`. Use a dedicated virtual environment: the bundled `sam3` namespace is not meant to be installed alongside the upstream SAM 3 package.
-
-For local development:
-
-```bash
-git clone https://github.com/RizwanMunawar/sam3-inference.git
-cd sam3-inference
-python -m pip install -e ".[dev]"
-```
-
-Request access to [SAM 3 weights on Hugging Face](https://huggingface.co/facebook/sam3) and download `sam3.pt` to a location of your choice. Alternatively, authenticate with Hugging Face and use `SAM3()` to download the default checkpoint.
-
-## Command line
-
-Once installed, the CLI works from any directory.
-
-```bash
-sam3-inference --version
-sam3-inference --help
-
-# Segmentation
-sam3-inference predict image.jpg --model sam3.pt --prompt person --output person.png
-
-# Detection only, with YOLO labels and structured JSON
-sam3-inference predict image.jpg --model sam3.pt --prompt car --prompt truck \
-    --device cpu --detect-only --yolo labels.txt --json detections.json
-
-# Export full binary masks for programmatic use
-sam3-inference predict image.jpg --model sam3.pt --prompt dog --mask-output masks.npz
-```
-
-Use `python -m sam3` if the console script is not on your PATH. The default output is `outputs/<image-stem>-sam3.png`; raw mask export stores a boolean `masks` array in an NPZ file. Run `sam3-inference predict --help` for all flags. If the checkpoint is omitted, the model uses Hugging Face authentication and its standard cache.
+Request access to the [SAM 3 checkpoint](https://huggingface.co/facebook/sam3), then download `sam3.pt` or authenticate with Hugging Face to let `SAM3()` download it automatically. Use a separate Python environment from upstream SAM 3 because both packages use the `sam3` namespace.
 
 ## Image inference
 
 ```python
 from sam3 import SAM3
 
-model = SAM3("sam3.pt")
+model = SAM3("sam3.pt")  # Automatically selects CUDA or CPU
 results = model.predict("image.jpg", prompts="dog", conf=0.5)
+results.save("outputs/image.jpg")
 
 print(results.boxes, results.masks, results.scores, results.labels)
-results.save("outputs/image.jpg", alpha=0.35, line_width=2, font_size=16)
 ```
 
-The image can be a path, PIL image, or RGB uint8 NumPy array. Boxes are pixel XYXY; masks are boolean tensors of shape `(N, H, W)`.
+Pass a path, PIL image, or RGB NumPy array. Boxes use pixel XYXY coordinates; masks are boolean tensors at the original image size. Pass `device="cpu"` or `device="cuda"` to select a device explicitly.
 
-Customize overlays using `show_boxes`, `show_masks`, `show_labels`, `show_conf`, `alpha`, `line_width`, and `font_size`. Use `results.plot()` for an annotated PIL image.
-
-### Interactive prompts without re-encoding
-
-For interactive labeling tools, search interfaces, or repeated queries on the same image, prepare it once:
+### Detection and auto-annotation
 
 ```python
-with model.prepare("assets/images/zoo.jpg") as session:
-    zebras = session.predict("zebra")
-    giraffes = session.predict("giraffe", conf=0.4)
-    boxes = session.predict(["zebra", "giraffe"], return_masks=False)
+results = model.predict("image.jpg", prompts=["car", "truck"], return_masks=False)
+results.save_yolo("outputs/labels.txt")
+results.save("outputs/detections.jpg")
+
+# COCO instance segmentation annotations
+results = model.predict("image.jpg", prompts=["car", "truck"])
+results.save_coco("outputs/predictions.json", image_id=1, categories={"car": 1, "truck": 2})
 ```
 
-The session reuses the visual backbone features, not predictions. Each call runs the same grounding and mask decoder as `predict()`, at the original resolution and precision. The first preparation still pays the full image-backbone cost; subsequent calls avoid it. For a known list of prompts, a single `predict(..., prompts=[...])` already reuses image features.
+Use `return_masks=False` for faster box-only detection. YOLO export writes normalized detection boxes. COCO export supports full instance masks.
 
-Close the session (or use `with`) to release its feature tensors. Sessions retain device memory and are only valid while the model weights, device and precision stay unchanged. Calls on a shared model are sequential, not thread-safe.
-
-## Batch inference
-
-Run several images through the visual backbone and text-conditioned grounding heads together. Each image gets its own `Results` with masks at the original image dimensions, confidence scores and prompt-order class IDs.
+### Repeated prompts and batch inference
 
 ```python
-images = ["image1.jpg", "image2.jpg", "image3.jpg"]
-results = model.predict_batch(images, prompts=["person", "car"], batch_size=2)
+with model.prepare("image.jpg") as session:
+    dogs = session.predict("dog")
+    cats = session.predict("cat")
 
-for result in results:
-    print(result.labels, result.boxes)
+results = model.predict_batch(["image1.jpg", "image2.jpg"], prompts="person", batch_size=2)
 ```
 
-For large datasets, pass an iterable and stream the results instead of retaining all output masks:
-
-```python
-from pathlib import Path
-
-paths = Path("images").glob("*.jpg")
-for index, result in enumerate(model.predict_batch(paths, "person", batch_size=2, stream=True)):
-    result.save_yolo(f"outputs/{index}.txt")
-```
-
-- Full-resolution masks and the model's configured precision/resolution are unchanged. Batched kernels can introduce small numerical differences, particularly near confidence and mask thresholds.
-- Set `return_masks=False` for batched detection only. Query pruning is not used in the batched path.
-- Batching improves throughput rather than single-image latency. Start with batch size 2 and tune for available CPU/GPU memory; larger batches are not always faster. Set `batch_size=1` for exact single-image execution.
-- Throughput and output parity depend on hardware and workload.
-
-## Detection and auto-annotation
-
-Reuse the loaded model and skip segmentation when only boxes are needed:
-
-```python
-results = model.predict(
-    "zoo.jpg",
-    prompts=["zebra", "giraffe"],
-    return_masks=False,
-)
-results.save("outputs/zoo.jpg")
-results.save_yolo("outputs/zoo.txt")
-```
-
-In detection-only mode, `results.masks` is `None`. YOLO export writes normalized detection boxes, not segmentation polygons. Class IDs follow prompt order; review labels before training.
-
-### COCO detection and segmentation export
-
-Export lossless instance masks as compressed COCO RLE (including holes and disconnected regions), or export boxes only. Prediction JSON contains confidence scores and is suitable for evaluation with pycocotools.
-
-```python
-results = model.predict("assets/images/zoo.jpg", prompts=["zebra", "giraffe"])
-categories = {"zebra": 1, "giraffe": 2}
-results.save_coco("outputs/predictions.json", image_id=1, categories=categories)
-# Use task="detect" for detection-only predictions.
-```
-
-For multiple images, build a COCO auto-annotation dataset with consistent category IDs, unique image IDs, segmentation masks, bounding boxes and areas:
-
-```python
-from sam3.coco import CocoDataset
-
-dataset = CocoDataset(categories, task="segment")
-dataset.add(results, "zoo.jpg", image_id=1)
-dataset.save("outputs/annotations.json")
-```
-
-Pass the same category mapping across images, even if prompt order changes. Negative images with zero detections are retained. Segmentation prediction rows omit detector boxes so COCO evaluation calculates mask-derived area and bounding boxes. Review pseudo-labels before training; source images are not copied.
+Image sessions reuse visual features across prompts. Batch inference improves throughput when hardware and memory permit. For large datasets use `stream=True`; for exact single-image execution use `batch_size=1`.
 
 ## Native video tracking
 
-Install video dependencies on a CUDA-enabled system:
+Install the video extra on a CUDA-enabled system.
 
 ```bash
-python -m pip install "sam3-inference[video] @ git+https://github.com/RizwanMunawar/sam3-inference.git"
+pip install "sam3-inference[video] @ git+https://github.com/RizwanMunawar/sam3-inference.git"
 ```
 
 ```python
@@ -189,46 +93,29 @@ tracker = SAM3Video("sam3.pt")
 tracker.save_video("input.mp4", prompts="person", filename="outputs/tracked.mp4")
 ```
 
-Or use the CLI:
+Native temporal tracking preserves object IDs across frames. Use `tracker.track()` for per-frame results. Video tracking requires one CUDA GPU and one text prompt per session; exported videos have no audio.
+
+## CLI
 
 ```bash
+sam3-inference predict image.jpg --model sam3.pt --prompt dog --output result.png
 sam3-inference track input.mp4 --model sam3.pt --prompt person --output tracked.mp4
+sam3-inference --help
 ```
 
-Use `tracker.track()` for per-frame masks, boxes, scores, and native IDs. Native temporal tracking uses one text prompt per session and one CUDA GPU. Exhaust or close the iterator before another video. Annotated MP4 output has no audio.
+## Performance options
 
-## Speed and memory
-
-| Option | Effect |
+| Option | Usage |
 | --- | --- |
-| `return_masks=False` | Skip mask decoding and upsampling entirely. |
-| `prune_masks=True` | Decode only queries above the confidence threshold. Opt-in; mask boundaries can differ slightly due to numerical rounding. |
-| `imgsz=672` or `336` | Reduce visual-backbone computation compared with the default 1008. |
-| `backbone_precision="bf16"` | Mixed-precision vision backbone on CPU or compatible CUDA; `"fp16"` is CUDA only. |
+| `return_masks=False` | Skip mask computation for detection. |
+| `model.prepare(image)` | Reuse image features for multiple prompts. |
+| `predict_batch(..., batch_size=2)` | Process multiple images together. |
+| `prune_masks=True` | Decode only accepted queries. |
+| `imgsz=672` or `336` | Reduce input resolution. |
+| `backbone_precision="bf16"` or `"fp16"` | Enable mixed-precision backbone inference (FP16 requires CUDA). |
 
-Full-resolution inference retains the original model weights, 1008-pixel input and FP32 configuration. The feature pyramid skips levels that the grounding backbone discards. Reusing unpadded attention windows between global attention layers is experimental and disabled by default after mixed CPU timing results. Decoder attention no longer materializes unused attention weights during eval. These operations can change floating-point rounding, but do not remove any image tokens, learned layers or accepted detections intentionally.
-
-On CPU, tune PyTorch threads before loading the model rather than assuming all available logical cores are fastest. For example, compare 2, 4 and 8 threads with the same input and checkpoint. The package does not silently change global PyTorch thread settings.
-
-```python
-import torch
-from sam3 import SAM3
-
-torch.set_num_threads(4)  # process-wide; tune for your CPU
-model = SAM3("sam3.pt", device="cpu")
-result = model.predict("assets/images/dogs.jpg", "dog")
-```
-
-Full masks remain the default. Smaller inputs and reduced precision may change detections; validate on your data and hardware. Mixed precision is not always faster on CPU.
-
-```python
-# Optional faster segmentation on a compatible NVIDIA GPU
-from sam3 import SAM3
-
-model = SAM3("sam3.pt", device="cuda", imgsz=672, backbone_precision="bf16")
-results = model.predict("assets/images/dogs.jpg", prompts="dog", prune_masks=True)
-```
+Full-resolution FP32 segmentation is the default. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
 
 ## License
 
-[SAM License](LICENSE). The original SAM 3 model is developed by [Meta AI](https://github.com/facebookresearch/sam3).
+[SAM License](LICENSE). Original SAM 3 model by [Meta AI](https://github.com/facebookresearch/sam3).

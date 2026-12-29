@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sam3-inference"
 dynamic = ["version"]
-description = "Developer-friendly SAM 3 image inference, annotation, and video tracking"
+description = "Speed-focused SAM 3 inference with original weights and accuracy-preserving full-resolution defaults"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-SAM"
 license-files = ["LICENSE"]
 authors = [
-    {name = "Meta AI Research"}
+    {name = "Muhammad Rizwan Munawar"}
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
