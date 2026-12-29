@@ -48,7 +48,7 @@ class Sam3Processor:
                 v2.ToDtype(torch.uint8, scale=True),
                 v2.Resize(size=(resolution, resolution)),
                 v2.ToDtype(torch.float32, scale=True),
-                v2.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
+                v2.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True),
             ]
         )
         self.confidence_threshold = confidence_threshold
@@ -92,7 +92,8 @@ class Sam3Processor:
             state = {}
 
         if isinstance(image, PIL.Image.Image):
-            image = image.convert("RGB")
+            if image.mode != "RGB":
+                image = image.convert("RGB")
         elif not isinstance(image, (torch.Tensor, np.ndarray)):
             raise ValueError("Image must be a PIL image, NumPy array, or tensor")
 

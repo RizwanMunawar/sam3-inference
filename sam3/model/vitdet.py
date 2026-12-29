@@ -19,11 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 
-try:
-    from timm.layers import DropPath, Mlp, trunc_normal_
-except ModuleNotFoundError:
-    # compatibility for older timm versions
-    from timm.models.layers import DropPath, Mlp, trunc_normal_
+from timm.layers import DropPath, Mlp, trunc_normal_
 from torch import Tensor
 
 from .model_misc import LayerScale
@@ -594,17 +590,18 @@ class Block(nn.Module):
         self.dropout = nn.Dropout(dropout)
         self.window_size = window_size
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, *, prepartitioned=False) -> Tensor:
         shortcut = x
         x = self.norm1(x)
-        # Window partition
-        if self.window_size > 0:
+        # The caller can keep unpadded windows across consecutive eval blocks.
+        partition = self.window_size > 0 and not prepartitioned
+        if partition:
             H, W = x.shape[1], x.shape[2]
             x, pad_hw = window_partition(x, self.window_size)
 
         x = self.ls1(self.attn(x))
         # Reverse window partition
-        if self.window_size > 0:
+        if partition:
             x = window_unpartition(x, self.window_size, pad_hw, (H, W))
 
         x = shortcut + self.dropout(self.drop_path(x))
@@ -746,7 +743,7 @@ class ViT(nn.Module):
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]
 
         self.blocks = nn.ModuleList()
-        cur_stage = 1
+        self.use_act_checkpoint = use_act_checkpoint
         for i in range(depth):
             block = Block(
                 dim=embed_dim,
@@ -772,14 +769,10 @@ class ViT(nn.Module):
                 init_values=init_values,
             )
 
-            if i not in window_block_indexes:
-                cur_stage += 1
-
-            self.use_act_checkpoint = use_act_checkpoint
-
             self.blocks.append(block)
 
         self.return_interm_layers = return_interm_layers
+        self.reuse_windows = True
         self.channel_list = (
             [embed_dim] * len(self.full_attn_ids)
             if return_interm_layers
@@ -833,14 +826,33 @@ class ViT(nn.Module):
         x = self.ln_pre(x)
 
         outputs = []
+        # At SAM3's supported resolutions (24/48/72 tokens per side),
+        # windows tile the grid without padding. LayerNorm, MLP and eval-mode
+        # residuals act independently per token; keep the same windows until
+        # global attention instead of copying the grid twice per local block.
+        reuse = self.reuse_windows and not self.training and not torch.is_grad_enabled() and x.ndim == 4
+        active_window = 0
         for i, blk in enumerate(self.blocks):
-            if self.use_act_checkpoint and self.training:
+            window = blk.window_size
+            keep = reuse and window > 0 and h % window == 0 and w % window == 0
+            if active_window and (not keep or window != active_window):
+                x = window_unpartition(x, active_window, (h, w), (h, w))
+                active_window = 0
+            if keep:
+                if not active_window:
+                    x, _ = window_partition(x, window)
+                    active_window = window
+                x = blk(x, prepartitioned=True)
+            elif self.use_act_checkpoint and self.training:
                 x = checkpoint.checkpoint(blk, x, use_reentrant=False)
             else:
                 x = blk(x)
             if (i == self.full_attn_ids[-1]) or (
                 self.return_interm_layers and i in self.full_attn_ids
             ):
+                if active_window:
+                    x = window_unpartition(x, active_window, (h, w), (h, w))
+                    active_window = 0
                 if i == self.full_attn_ids[-1]:
                     x = self.ln_post(x)
 

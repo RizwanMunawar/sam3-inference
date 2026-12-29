@@ -295,6 +295,20 @@ jobs:
             --device cpu --threads 4 --source assets/images/dogs.jpg assets/images/apples.jpg \
             --prompt dog --prompt apple --conf 0.3 --warmup 0 --repeats 1 --batch-size 1 2 \
             | tee inference-results/cpu-batch-comparison.txt
+      - name: Compare full-resolution checkpoint against PR base
+        if: github.event_name == 'pull_request'
+        env:
+          HF_HUB_OFFLINE: "1"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          git fetch --depth=1 origin "$BASE_SHA"
+          mkdir -p "$RUNNER_TEMP/sam3-reference"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/sam3-reference"
+          python benchmarks/compare_checkpoint.py --reference-root "$RUNNER_TEMP/sam3-reference" \
+            --weights "$SAM3_TEST_CHECKPOINT" --device cpu --threads 4 --warmup 0 --repeats 2 \
+            --source assets/images/dogs.jpg assets/images/apples.jpg --prompt dog apple \
+            | tee inference-results/full-resolution-parity.txt
       - name: Upload real inference predictions
         uses: actions/upload-artifact@v4
         if: always()

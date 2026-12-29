@@ -488,7 +488,11 @@ def _create_vision_backbone(
 ) -> Sam3DualViTDetNeck:
     """Create SAM3 visual backbone with ViT and neck."""
     # Position encoding
-    position_encoding = _create_position_encoding(precompute_resolution=resolution)
+    # Neck grids are stride 14 followed by 4x/2x/1x/0.5x resampling,
+    # not the generic stride 4/8/16/32 grids. Populate the cache lazily.
+    position_encoding = _create_position_encoding(
+        precompute_resolution=resolution if compile_mode is not None else None
+    )
     # ViT backbone
     vit_backbone: ViT = _create_vit_backbone(compile_mode=compile_mode, resolution=resolution)
     vit_neck: Sam3DualViTDetNeck = _create_vit_neck(

@@ -217,6 +217,19 @@ Use `tracker.track()` for per-frame masks, boxes, scores, and native IDs. Native
 | `imgsz=672` or `336` | Reduce visual-backbone computation compared with the default 1008. |
 | `backbone_precision="bf16"` | Mixed-precision vision backbone on CPU or compatible CUDA; `"fp16"` is CUDA only. |
 
+Full-resolution inference retains the original model weights, 1008-pixel input and FP32 configuration. Eval-mode vision blocks reuse unpadded attention windows between global attention layers; the feature pyramid skips levels that the grounding backbone discards. Decoder attention no longer materializes unused attention weights during eval. These operations can change floating-point rounding, but do not remove any image tokens, learned layers or accepted detections intentionally.
+
+On CPU, tune PyTorch threads before loading the model rather than assuming all available logical cores are fastest. For example, compare 2, 4 and 8 threads with the same input and checkpoint. The package does not silently change global PyTorch thread settings.
+
+```python
+import torch
+from sam3 import SAM3
+
+torch.set_num_threads(4)  # process-wide; tune for your CPU
+model = SAM3("sam3.pt", device="cpu")
+result = model.predict("assets/images/dogs.jpg", "dog")
+```
+
 Full masks remain the default. Smaller inputs and reduced precision may change detections; benchmark on your data and hardware. Mixed precision is not always faster on CPU.
 
 ```python
@@ -234,6 +247,19 @@ python benchmarks/image_inference.py --device cpu --task all --preset 1008:fp32 
 python benchmarks/image_inference.py --device cuda --task all --preset 672:bf16
 python benchmarks/render_masks.py
 ```
+
+### Measure speed and accuracy parity
+
+Compare the same checkpoint with a separate checkout of upstream SAM3 (or a previous version of this repository). Both run in separate processes at full resolution with no rendering or text cache. The benchmark reports model loading, cold inference, warm vision and grounding time, detection counts, box/score agreement and per-instance mask IoU; it fails on a parity regression.
+
+```bash
+python benchmarks/compare_checkpoint.py --reference-root ../sam3 \
+  --weights sam3.pt --device cpu --threads 4 \
+  --source assets/images/dogs.jpg assets/images/apples.jpg --prompt dog apple
+python benchmarks/profile_vision.py --device cpu --threads 4
+```
+
+Use `--reference-python /path/to/venv/bin/python` if upstream needs a separate environment, and `--device cuda` for GPU profiling. Some upstream revisions have CUDA-only paths or different dependencies. See [performance notes](docs/performance.md) for the measured scope and backend compatibility.
 
 ## License
 

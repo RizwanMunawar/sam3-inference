@@ -347,7 +347,7 @@ class Sam3Image(torch.nn.Module):
 
         if self.supervise_joint_box_scores:
             assert dec_presence_out is not None
-            prob_dec_presence_out = dec_presence_out.clone().sigmoid()
+            prob_dec_presence_out = dec_presence_out.sigmoid()
             if self.detach_presence_in_joint_score:
                 prob_dec_presence_out = prob_dec_presence_out.detach()
 

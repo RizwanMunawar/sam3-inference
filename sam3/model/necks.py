@@ -98,7 +98,7 @@ class Sam3DualViTDetNeck(nn.Module):
             self.sam2_convs = deepcopy(self.convs)
 
     def forward(
-        self, tensor_list: List[torch.Tensor]
+        self, tensor_list: List[torch.Tensor], *, drop_last: int = 0
     ) -> Tuple[
         List[torch.Tensor],
         List[torch.Tensor],
@@ -111,7 +111,7 @@ class Sam3DualViTDetNeck(nn.Module):
         if self.sam2_convs is not None:
             sam2_out, sam2_pos = [], []
         x = xs[-1]  # simpleFPN
-        for i in range(len(self.convs)):
+        for i in range(len(self.convs) - drop_last):
             sam3_x_out = self.convs[i](x)
             sam3_pos_out = self.position_encoding(sam3_x_out).to(sam3_x_out.dtype)
             sam3_out.append(sam3_x_out)
