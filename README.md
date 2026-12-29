@@ -23,8 +23,6 @@ https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 | Pending first comparison | — | — | — | — | — |
 <!-- cpu-inference-results:end -->
 
-Updated daily and after pushes to `main` on a GitHub-hosted CPU runner using the same checkpoint, resolution, and confidence threshold. Same-repository pull requests run the comparison and display their results in the GitHub Actions job summary; only main-branch runs update this table. Results compare full-mask inference on three sample images; output agreement is not a dataset-level accuracy evaluation.
-
 ## Installation
 
 Python 3.11 or 3.12 is required. Install PyTorch for your device ([installation guide](https://pytorch.org/get-started/locally/)), then install SAM3 Inference:
