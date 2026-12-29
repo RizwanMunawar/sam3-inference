@@ -64,6 +64,17 @@ jobs:
               assert source.count(original) == 1, filename
               path.write_text(source.replace(original, original.replace('"cuda"', '"cpu"')))
 
+          # ROI coordinates are already on CPU in this comparison. Upstream
+          # unnecessarily requests pinned accelerator memory before using them.
+          path = Path("upstream/sam3/model/geometry_encoders.py")
+          source = path.read_text()
+          original = (
+              "            scale = torch.tensor([W, H, W, H], dtype=boxes_xyxy.dtype)\n"
+              "            scale = scale.pin_memory().to(device=boxes_xyxy.device, non_blocking=True)"
+          )
+          assert source.count(original) == 1, "Unexpected upstream geometry encoder"
+          path.write_text(source.replace(original, "            scale = boxes_xyxy.new_tensor([W, H, W, H])"))
+
           # The pinned upstream fused MLP unconditionally casts its first
           # projection to BF16. Its next Linear still has FP32 weights on CPU.
           # Keep the original fused operator, but preserve FP32 on CPU.
@@ -98,6 +109,26 @@ jobs:
                   expected = second(activation()(first(x)))
                   torch.testing.assert_close(actual, expected)
           print("Upstream CPU fused MLP FP32 smoke test passed")
+
+          # Exercise upstream ROI pooling on the empty geometric prompt used
+          # by text inference, as well as non-empty box prompts.
+          import sys
+
+          sys.path.insert(0, str(Path("upstream").resolve()))
+          from sam3.model_builder import _create_geometry_encoder
+
+          encoder = _create_geometry_encoder().eval()
+          features = torch.randn(2, 256, 12, 16)
+          with torch.inference_mode():
+              for count in (0, 1, 2):
+                  boxes = torch.tensor([0.5, 0.5, 0.25, 0.25]).repeat(count, 2, 1)
+                  mask = torch.zeros(2, count, dtype=torch.bool)
+                  labels = torch.ones(count, 2, dtype=torch.long)
+                  embeddings, output_mask = encoder._encode_boxes(boxes, mask, labels, features)
+                  assert embeddings.shape == (count, 2, 256)
+                  assert embeddings.device.type == "cpu" and torch.isfinite(embeddings).all()
+                  torch.testing.assert_close(output_mask, mask)
+          print("Upstream CPU geometry encoder smoke test passed")
           PY
       - name: Download shared official checkpoint
         env:
@@ -261,7 +292,7 @@ jobs:
               lines.append(f"| {row['image']} | {row['prompt']} | {old:,.1f} | {new:,.1f} | {old/new:.2f}× | {agreement} |")
           lines += ["", f"Runner: ubuntu-latest · {cpu} · 4 threads · PyTorch {torch.__version__}.",
               "FP32, 1008 px, confidence 0.3, text cache disabled; median of 3 after 1 warmup.",
-              f"Compared revision: `{report['revision']}`; upstream: `{report['baseline']}` (CPU cache placement and FP32 fused MLP compatibility fixes).",
+              f"Compared revision: `{report['revision']}`; upstream: `{report['baseline']}` (CPU cache placement, FP32 fused MLP and ROI memory compatibility fixes).",
               "Counts are original/optimized. Agreement requires min mask IoU ≥ 0.995, boxes within 0.1 px and scores within 0.001."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("\n".join(lines) + "\n")
@@ -333,7 +364,7 @@ jobs:
               f"Last measured: **{report['date']} UTC** · ubuntu-latest · {safe(report['cpu'])} · 4 threads · PyTorch {safe(report['torch'])}.",
               "",
               "Median of 3 predictions after 1 warmup per image; FP32, 1008 px, confidence 0.3, text cache disabled. Model loading, disk I/O and rendering excluded.",
-              f"Original SAM 3: [`{report['baseline'][:7]}`](https://github.com/facebookresearch/sam3/commit/{report['baseline']}) (CPU cache placement and FP32 fused MLP compatibility fixes). SAM3 Inference: [`{report['revision'][:7]}`](https://github.com/{os.environ['GITHUB_REPOSITORY']}/commit/{report['revision']}).",
+              f"Original SAM 3: [`{report['baseline'][:7]}`](https://github.com/facebookresearch/sam3/commit/{report['baseline']}) (CPU cache placement, FP32 fused MLP and ROI memory compatibility fixes). SAM3 Inference: [`{report['revision'][:7]}`](https://github.com/{os.environ['GITHUB_REPOSITORY']}/commit/{report['revision']}).",
               "Agreement: same nonzero object count, minimum score-ordered mask IoU ≥ 0.995, boxes within 0.1 px and confidence within 0.001. Counts shown as original/optimized.",
           ]
           path = Path("README.md")
