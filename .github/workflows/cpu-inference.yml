@@ -247,7 +247,7 @@ jobs:
           expected = [("dogs.jpg", "dog"), ("apples.jpg", "apple"), ("car.jpg", "car")]
           assert [(row["image"], row["prompt"]) for row in report["rows"]] == expected
           lines = [
-              "| Image | Prompt | Original SAM 3 (ms) | SAM3 Inference (ms) | Speedup | Output agreement |",
+              "| Image | Prompt | Original SAM 3 (ms) | This Repo (ms) | Speedup | Output agreement |",
               "| --- | --- | ---: | ---: | ---: | --- |",
           ]
           for row in report["rows"]:

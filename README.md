@@ -3,7 +3,6 @@
 ![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.7-EE4B2B?logo=pytorch&logoColor=white)
 [![Inference CI](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/inference-ci.yml)
-[![Package CI](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/package-ci.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/package-ci.yml)
 [![Hugging Face weights](https://img.shields.io/badge/Hugging%20Face-SAM3-yellow?logo=huggingface)](https://huggingface.co/facebook/sam3)
 [![GitHub stars](https://img.shields.io/github/stars/RizwanMunawar/sam3-inference)](https://github.com/RizwanMunawar/sam3-inference/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/RizwanMunawar/sam3-inference)](https://github.com/RizwanMunawar/sam3-inference/forks)
@@ -19,7 +18,7 @@ https://github.com/user-attachments/assets/47fa9fa6-487e-4965-b628-ba9168c7bbdd
 [![CPU inference comparison](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/cpu-inference.yml/badge.svg)](https://github.com/RizwanMunawar/sam3-inference/actions/workflows/cpu-inference.yml)
 
 <!-- cpu-inference-results:start -->
-| Image | Prompt | Original SAM 3 (ms) | SAM3 Inference (ms) | Speedup | Output agreement |
+| Image | Prompt | Original SAM 3 (ms) | This Repo (ms) | Speedup | Output agreement |
 | --- | --- | ---: | ---: | ---: | --- |
 | Pending first daily run | — | — | — | — | — |
 <!-- cpu-inference-results:end -->
