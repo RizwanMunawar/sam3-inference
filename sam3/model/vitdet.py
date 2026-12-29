@@ -86,6 +86,54 @@ def apply_rotary_enc(
     return xq_out.type_as(xq).to(xq.device), xk_out.type_as(xk).to(xk.device)
 
 
+
+def apply_rotary_enc_pair(qk: Tensor, freqs_cis: Tensor) -> Tensor:
+    """Apply identical complex RoPE to both queries and keys in one operation."""
+    qk_complex = torch.view_as_complex(qk.float().reshape(*qk.shape[:-1], -1, 2))
+    freqs_cis = reshape_for_broadcast(freqs_cis, qk_complex)
+    return torch.view_as_real(qk_complex * freqs_cis).flatten(-2).type_as(qk)
+
+
+class PackedProjection(nn.Linear):
+    """FP32 oneDNN weight packing for large CPU attention projections."""
+
+    def __init__(self, *args, cpu_packed=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cpu_packed = cpu_packed
+        self._packed = None
+        self._packing_failed = False
+
+    def _apply(self, fn, recurse=True):
+        self._packed = None
+        self._packing_failed = False
+        return super()._apply(fn, recurse=recurse)
+
+    def forward(self, x):
+        w = self.weight
+        if (
+            not self.cpu_packed or self._packing_failed or self.training
+            or torch.is_grad_enabled() or torch.compiler.is_compiling()
+            or x.device.type != "cpu" or x.dtype != torch.float32 or w.dtype != torch.float32
+            or torch.is_autocast_enabled("cpu") or torch.is_inference(w)
+            or not torch.backends.mkldnn.is_available() or not torch.backends.mkldnn.enabled
+            or x.shape[-1] < 256 or x.numel() // x.shape[-1] < 512
+            or not hasattr(torch.ops.mkldnn, "_reorder_linear_weight")
+            or not hasattr(torch.ops.mkldnn, "_linear_pointwise")
+        ):
+            return super().forward(x)
+        flat = x.reshape(-1, x.shape[-1]).contiguous()
+        key = (id(w), w.data_ptr(), w._version, flat.shape[0])
+        try:
+            if self._packed is None or self._packed[0] != key:
+                self._packed = (key, torch.ops.mkldnn._reorder_linear_weight(w, flat.shape[0]))
+            result = torch.ops.mkldnn._linear_pointwise(flat, self._packed[1], self.bias, "none", [], None)
+            return result.reshape(*x.shape[:-1], result.shape[-1])
+        except (RuntimeError, NotImplementedError):
+            self._packed = None
+            self._packing_failed = True
+            return super().forward(x)
+
+
 def window_partition(x: Tensor, window_size: int) -> Tuple[Tensor, Tuple[int, int]]:
     """
     Partition into non-overlapping windows with padding if needed.
@@ -348,6 +396,7 @@ class Attention(nn.Module):
         rope_theta: float = 10000.0,
         rope_pt_size: Optional[Tuple[int, int]] = None,
         rope_interp: bool = False,
+        cpu_packed_attention: bool = True,
     ):
         """
         Args:
@@ -371,8 +420,9 @@ class Attention(nn.Module):
         self.scale = self.head_dim**-0.5
         self.cls_token = cls_token
 
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-        self.proj = nn.Linear(dim, dim)
+        self.qkv = PackedProjection(dim, dim * 3, bias=qkv_bias, cpu_packed=cpu_packed_attention)
+        self.proj = PackedProjection(dim, dim, cpu_packed=cpu_packed_attention)
+        self.fuse_cuda_rope = True
 
         # rel_pos embeddings and rope
         self.use_rel_pos = use_rel_pos
@@ -475,10 +525,14 @@ class Attention(nn.Module):
         # qkv with shape (3, B, nHead, L, C)
         qkv = self.qkv(x).reshape(B, L, 3, self.num_heads, -1)
         # q, k, v with shape (B, nHead, L, C)
-        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        qkv = qkv.permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
 
-        # handle rope and rel pos embeddings
-        q, k = self._apply_rope(q, k)
+        # On CUDA, rotate the two projections together to reduce kernel launches.
+        if x.is_cuda and self.use_rope and self.fuse_cuda_rope:
+            q, k = apply_rotary_enc_pair(qkv[:2], self.freqs_cis).unbind(0)
+        else:
+            q, k = self._apply_rope(q, k)
         if self.use_rel_pos:
             q, k = concat_rel_pos(
                 q.flatten(0, 1),
@@ -610,6 +664,7 @@ class Block(nn.Module):
         dropout: float = 0.0,
         init_values: Optional[float] = None,
         cpu_packed_mlp: bool = True,
+        cpu_packed_attention: bool = True,
     ):
         """
         Args:
@@ -646,6 +701,7 @@ class Block(nn.Module):
             rope_pt_size=rope_pt_size,
             rope_interp=rope_interp,
             cls_token=cls_token,
+            cpu_packed_attention=cpu_packed_attention,
         )
         self.ls1 = (
             LayerScale(dim, init_values=init_values) if init_values else nn.Identity()
@@ -735,6 +791,7 @@ class ViT(nn.Module):
         compile_mode: Optional[str] = None,
         use_act_checkpoint: bool = True,
         cpu_packed_mlp: bool = True,
+        cpu_packed_attention: bool = True,
     ):
         """
         Args:
@@ -853,6 +910,7 @@ class ViT(nn.Module):
                 dropout=dropout,
                 init_values=init_values,
                 cpu_packed_mlp=cpu_packed_mlp,
+                cpu_packed_attention=cpu_packed_attention,
             )
 
             self.blocks.append(block)

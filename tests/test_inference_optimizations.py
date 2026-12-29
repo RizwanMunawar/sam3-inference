@@ -111,9 +111,77 @@ def test_cuda_window_reuse_and_residual_match_reference():
         model.reuse_windows = False
         for block in model.blocks:
             block.inplace_cuda_residual = False
+            block.attn.fuse_cuda_rope = False
         reference = model(image)
         model.reuse_windows = None
         for block in model.blocks:
             block.inplace_cuda_residual = True
+            block.attn.fuse_cuda_rope = True
         optimized = model(image)
     torch.testing.assert_close(reference[0], optimized[0], atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.backends.mkldnn.is_available(), reason="oneDNN unavailable")
+def test_packed_attention_projections_match_reference():
+    from sam3.model.vitdet import Attention
+
+    torch.manual_seed(27)
+    model = Attention(dim=256, num_heads=4, use_rope=True, input_size=(24, 24)).eval()
+    x = torch.randn(1, 24, 24, 256)
+    with torch.inference_mode():
+        model.qkv.cpu_packed = model.proj.cpu_packed = False
+        reference = model(x)
+        model.qkv.cpu_packed = model.proj.cpu_packed = True
+        optimized = model(x)
+        if model.qkv._packing_failed or model.proj._packing_failed:
+            pytest.skip("packed oneDNN attention projection not supported")
+        torch.testing.assert_close(reference, optimized, atol=3e-6, rtol=3e-5)
+        assert model.qkv._packed is not None and model.proj._packed is not None
+        assert not any("packed" in key for key in model.state_dict())
+        first = model.qkv._packed[1]
+        model(x)
+        assert model.qkv._packed[1] is first
+        model.qkv.weight.add_(0.001)
+        changed = model(x)
+        assert model.qkv._packed[1] is not first
+        model.qkv.cpu_packed = model.proj.cpu_packed = False
+        torch.testing.assert_close(changed, model(x), atol=3e-6, rtol=3e-5)
+
+
+def test_combined_rope_matches_two_projections():
+    from sam3.model.vitdet import apply_rotary_enc, apply_rotary_enc_pair, compute_axial_cis
+
+    qkv = torch.randn(2, 16, 3, 4, 8).permute(2, 0, 3, 1, 4)
+    freqs = compute_axial_cis(dim=8, end_x=4, end_y=4)
+    q, k = apply_rotary_enc(qkv[0], qkv[1], freqs)
+    torch.testing.assert_close(apply_rotary_enc_pair(qkv[:2], freqs), torch.stack([q, k]),
+                               atol=0, rtol=0)
+
+
+def test_openvino_static_backbone_fp32_and_batch_fallback():
+    pytest.importorskip("openvino")
+    from sam3.model.openvino_backend import OpenVINOBackbone
+
+    torch.manual_seed(28)
+    net = ViT(img_size=32, patch_size=4, embed_dim=64, depth=2, num_heads=4,
+              mlp_ratio=2, window_size=4, global_att_blocks=(1,), rel_pos_blocks=(),
+              use_rope=True, pretrain_img_size=16, retain_cls_token=False,
+              cpu_packed_mlp=False, cpu_packed_attention=False).eval()
+    backend = OpenVINOBackbone(net, 32)
+    with torch.inference_mode():
+        x = torch.randn(1, 3, 32, 32)
+        reference = net(x)[0]
+        result = backend(x)[0]
+        torch.testing.assert_close(result, reference, atol=1e-5, rtol=1e-5)
+        compiled = backend.compiled
+        assert compiled is not None
+        snapshot = result.clone()
+        backend(x + 1)
+        assert backend.compiled is compiled
+        torch.testing.assert_close(result, snapshot, atol=0, rtol=0)
+        batch = torch.randn(2, 3, 32, 32)
+        torch.testing.assert_close(backend(batch)[0], net(batch)[0], atol=0, rtol=0)
+        net.blocks[0].attn.qkv.weight.add_(0.001)
+        changed = backend(x)[0]
+        assert backend.compiled is not compiled
+        torch.testing.assert_close(changed, net(x)[0], atol=1e-5, rtol=1e-5)

@@ -234,3 +234,14 @@ def test_prepared_sessions_isolate_state_and_source(model):
         assert model.processor.set_image.call_count == 2
         with pytest.raises(ValueError):
             first.predict("")
+
+
+def test_openvino_rejects_incompatible_device_and_precision():
+    with pytest.raises(ValueError, match="OpenVINO requires"):
+        SAM3(device="cuda", backbone_backend="openvino")
+    with pytest.raises(ValueError, match="OpenVINO requires"):
+        SAM3(device="cpu", backbone_backend="openvino", backbone_precision="bf16")
+    with pytest.raises(ValueError, match="OpenVINO requires"):
+        SAM3(device="cpu", backbone_backend="openvino", compile=True)
+    with pytest.raises(ValueError, match="backbone_backend"):
+        SAM3(device="cpu", backbone_backend="unknown")

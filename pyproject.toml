@@ -43,6 +43,7 @@ sam3-inference = "sam3.cli:main"
 dev = ["pytest", "pytest-cov"]
 video = ["opencv-python<4.12", "decord", "scipy", "scikit-image", "psutil"]
 visualization = ["opencv-python<4.12"]
+openvino = ["openvino>=2026.5,<2027"]
 
 [project.urls]
 "Homepage" = "https://github.com/RizwanMunawar/sam3-inference"

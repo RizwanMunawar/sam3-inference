@@ -65,7 +65,7 @@ def _create_position_encoding(precompute_resolution=None):
     )
 
 
-def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=True):
+def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=True, cpu_packed_attention=True):
     """Create ViT backbone for visual feature extraction."""
     return ViT(
         img_size=resolution,
@@ -93,6 +93,7 @@ def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=True
         bias_patch_embed=False,
         compile_mode=compile_mode,
         cpu_packed_mlp=cpu_packed_mlp,
+        cpu_packed_attention=cpu_packed_attention,
     )
 
 
@@ -485,7 +486,7 @@ def _create_text_encoder(bpe_path: str) -> VETextEncoder:
 
 
 def _create_vision_backbone(
-    compile_mode=None, enable_inst_interactivity=True, resolution=1008, cpu_packed_mlp=True
+    compile_mode=None, enable_inst_interactivity=True, resolution=1008, cpu_packed_mlp=True, cpu_packed_attention=True
 ) -> Sam3DualViTDetNeck:
     """Create SAM3 visual backbone with ViT and neck."""
     # Position encoding
@@ -496,7 +497,8 @@ def _create_vision_backbone(
     )
     # ViT backbone
     vit_backbone: ViT = _create_vit_backbone(
-        compile_mode=compile_mode, resolution=resolution, cpu_packed_mlp=cpu_packed_mlp
+        compile_mode=compile_mode, resolution=resolution, cpu_packed_mlp=cpu_packed_mlp,
+        cpu_packed_attention=cpu_packed_attention,
     )
     vit_neck: Sam3DualViTDetNeck = _create_vit_neck(
         position_encoding,
@@ -566,6 +568,7 @@ def build_sam3_image_model(
     compile=False,
     resolution=1008,
     cpu_packed_mlp=True,
+    cpu_packed_attention=True,
 ):
     """
     Build SAM3 image model
@@ -597,6 +600,7 @@ def build_sam3_image_model(
     vision_encoder = _create_vision_backbone(
         compile_mode=compile_mode, enable_inst_interactivity=enable_inst_interactivity,
         resolution=resolution, cpu_packed_mlp=cpu_packed_mlp,
+        cpu_packed_attention=cpu_packed_attention,
     )
 
     # Create text components
