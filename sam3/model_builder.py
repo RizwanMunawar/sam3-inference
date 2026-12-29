@@ -65,7 +65,7 @@ def _create_position_encoding(precompute_resolution=None):
     )
 
 
-def _create_vit_backbone(compile_mode=None, resolution=1008):
+def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=True):
     """Create ViT backbone for visual feature extraction."""
     return ViT(
         img_size=resolution,
@@ -92,6 +92,7 @@ def _create_vit_backbone(compile_mode=None, resolution=1008):
         return_interm_layers=False,
         bias_patch_embed=False,
         compile_mode=compile_mode,
+        cpu_packed_mlp=cpu_packed_mlp,
     )
 
 
@@ -484,7 +485,7 @@ def _create_text_encoder(bpe_path: str) -> VETextEncoder:
 
 
 def _create_vision_backbone(
-    compile_mode=None, enable_inst_interactivity=True, resolution=1008
+    compile_mode=None, enable_inst_interactivity=True, resolution=1008, cpu_packed_mlp=True
 ) -> Sam3DualViTDetNeck:
     """Create SAM3 visual backbone with ViT and neck."""
     # Position encoding
@@ -494,7 +495,9 @@ def _create_vision_backbone(
         precompute_resolution=resolution if compile_mode is not None else None
     )
     # ViT backbone
-    vit_backbone: ViT = _create_vit_backbone(compile_mode=compile_mode, resolution=resolution)
+    vit_backbone: ViT = _create_vit_backbone(
+        compile_mode=compile_mode, resolution=resolution, cpu_packed_mlp=cpu_packed_mlp
+    )
     vit_neck: Sam3DualViTDetNeck = _create_vit_neck(
         position_encoding,
         vit_backbone,
@@ -562,6 +565,7 @@ def build_sam3_image_model(
     enable_inst_interactivity=False,
     compile=False,
     resolution=1008,
+    cpu_packed_mlp=True,
 ):
     """
     Build SAM3 image model
@@ -575,6 +579,7 @@ def build_sam3_image_model(
         enable_inst_interactivity: Whether to enable instance interactivity (SAM 1 task)
         compile_mode: To enable compilation, set to "default"
         resolution: Square input size (336, 672, or 1008)
+        cpu_packed_mlp: Cache FP32 oneDNN-packed vision MLP weights when supported.
 
     Returns:
         A SAM3 image model
@@ -591,7 +596,7 @@ def build_sam3_image_model(
     compile_mode = "default" if compile else None
     vision_encoder = _create_vision_backbone(
         compile_mode=compile_mode, enable_inst_interactivity=enable_inst_interactivity,
-        resolution=resolution,
+        resolution=resolution, cpu_packed_mlp=cpu_packed_mlp,
     )
 
     # Create text components

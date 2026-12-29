@@ -232,6 +232,10 @@ jobs:
                       timings=timings)
                   print(variant, filename, timings, flush=True)
                   del boxes, scores, masks
+              if variant == "optimized":
+                  blocks = model.processor.model.backbone.vision_backbone.trunk.blocks
+                  packed = sum(bool(block.mlp._packed_weights) for block in blocks)
+                  print(f"FP32 oneDNN packed MLP layers: {packed}/{len(blocks)}", flush=True)
           """
 
           rows = []
@@ -303,6 +307,18 @@ jobs:
           path: cpu-results.json
           if-no-files-found: error
           retention-days: 14
+      - name: Verify real-checkpoint output agreement
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("cpu-results.json").read_text())
+          failures = [row["image"] for row in report["rows"] if not row["agrees"]]
+          if failures:
+              raise SystemExit("Output agreement regression: " + ", ".join(failures))
+          print("All three real-checkpoint output comparisons passed.")
+          PY
 
   update-readme:
     needs: compare

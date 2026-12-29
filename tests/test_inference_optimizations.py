@@ -58,3 +58,62 @@ def test_discarded_neck_level_is_not_executed(dual):
             for a, b in zip(reference["sam2_backbone_out"][key],
                             optimized["sam2_backbone_out"][key], strict=True):
                 torch.testing.assert_close(a, b, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.backends.mkldnn.is_available(), reason="oneDNN not available")
+def test_packed_cpu_mlp_matches_fp32_and_invalidates_cache():
+    from sam3.model.vitdet import PackedMlp
+
+    torch.manual_seed(11)
+    mlp = PackedMlp(in_features=256, hidden_features=512).eval()
+    image = torch.randn(2, 16, 16, 256)
+    with torch.inference_mode():
+        mlp.cpu_packed = False
+        reference = mlp(image)
+        mlp.cpu_packed = True
+        optimized = mlp(image)
+        if mlp._packing_failed:
+            pytest.skip("packed oneDNN linear not supported on this CPU")
+        torch.testing.assert_close(reference, optimized, atol=2e-6, rtol=2e-5)
+        assert set(mlp._packed_weights) == {"fc1", "fc2"}
+        first = mlp._packed_weights["fc1"][1]
+        mlp(image)
+        assert mlp._packed_weights["fc1"][1] is first
+        mlp.fc1.weight.add_(0.001)
+        changed = mlp(image)
+        assert mlp._packed_weights["fc1"][1] is not first
+        mlp.cpu_packed = False
+        torch.testing.assert_close(changed, mlp(image), atol=2e-6, rtol=2e-5)
+        assert set(mlp.state_dict()) == {"fc1.weight", "fc1.bias", "fc2.weight", "fc2.bias"}
+        mlp.to(dtype=torch.float64)
+        assert not mlp._packed_weights
+
+
+def test_packed_mlp_training_uses_standard_path():
+    from sam3.model.vitdet import PackedMlp
+
+    mlp = PackedMlp(in_features=256, hidden_features=512).train()
+    x = torch.randn(2, 16, 16, 256, requires_grad=True)
+    mlp(x).sum().backward()
+    assert x.grad is not None
+    assert not mlp._packed_weights
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_cuda_window_reuse_and_residual_match_reference():
+    torch.manual_seed(19)
+    model = ViT(img_size=32, patch_size=4, embed_dim=64, depth=4,
+                num_heads=4, mlp_ratio=2, window_size=4,
+                global_att_blocks=(3,), rel_pos_blocks=(), use_rope=True,
+                pretrain_img_size=16, retain_cls_token=False).cuda().eval()
+    image = torch.randn(2, 3, 32, 32, device="cuda")
+    with torch.inference_mode():
+        model.reuse_windows = False
+        for block in model.blocks:
+            block.inplace_cuda_residual = False
+        reference = model(image)
+        model.reuse_windows = None
+        for block in model.blocks:
+            block.inplace_cuda_residual = True
+        optimized = model(image)
+    torch.testing.assert_close(reference[0], optimized[0], atol=1e-5, rtol=1e-5)

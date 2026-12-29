@@ -111,7 +111,7 @@ sam3-inference --help
 | `imgsz=672` or `336` | Reduce input resolution. |
 | `backbone_precision="bf16"` or `"fp16"` | Enable mixed-precision backbone inference (FP16 requires CUDA). |
 
-Full-resolution FP32 segmentation is the default. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
+Full-resolution FP32 segmentation is the default. Supported CPUs use cached oneDNN-packed MLP weights; set `cpu_packed_mlp=False` to use standard FP32 kernels or reduce memory usage. CUDA inference reuses unpadded attention windows. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
 
 ## License
 

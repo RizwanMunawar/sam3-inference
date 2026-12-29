@@ -148,6 +148,11 @@ jobs:
           
           from sam3 import SAM3
           
+          torch.set_num_threads(4)
+          torch.set_num_interop_threads(1)
+          cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                      if line.startswith("model name")), "unknown")
+          print(f"CPU: {cpu}; threads: {torch.get_num_threads()}; interop: {torch.get_num_interop_threads()}")
           ROOT = Path.cwd()
           CONFIDENCE = 0.3
           

@@ -511,6 +511,80 @@ class Attention(nn.Module):
         return x
 
 
+class PackedMlp(Mlp):
+    """Use oneDNN's FP32 packed linear/GELU kernels for large CPU inference MLPs.
+
+    Packed weights are derived from, not substituted for, the checkpoint
+    parameters. They are cached per layer, never serialized, and invalidated
+    whenever a weight changes or the module moves devices. Other devices,
+    training, autocast, and unsupported backends use the ordinary MLP.
+    """
+
+    def __init__(self, *args, cpu_packed=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cpu_packed = cpu_packed
+        self._packed_weights = {}
+        self._packing_failed = False
+
+    def _apply(self, fn, recurse=True):
+        self._packed_weights.clear()
+        self._packing_failed = False
+        return super()._apply(fn, recurse=recurse)
+
+    def _packed_linear(self, layer, x, activation):
+        weight = layer.weight
+        # For inference tensors there is no version counter, so do not cache
+        # them. Normal model parameters have a version counter.
+        version = weight._version
+        flat = x.reshape(-1, x.shape[-1]).contiguous()
+        key = (id(weight), weight.data_ptr(), version, flat.shape[0])
+        name = "fc1" if layer is self.fc1 else "fc2"
+        cached = self._packed_weights.get(name)
+        if cached is None or cached[0] != key:
+            packed = torch.ops.mkldnn._reorder_linear_weight(weight, flat.shape[0])
+            self._packed_weights[name] = (key, packed)
+        else:
+            packed = cached[1]
+        result = torch.ops.mkldnn._linear_pointwise(
+            flat, packed, layer.bias, activation, [],
+            "none" if activation == "gelu" else None,
+        )
+        return result.reshape(*x.shape[:-1], result.shape[-1])
+
+    def forward(self, x):
+        if (
+            not self.cpu_packed or self._packing_failed or self.training
+            or torch.is_grad_enabled() or torch.compiler.is_compiling()
+            or x.device.type != "cpu" or x.dtype != torch.float32
+            or self.fc1.weight.dtype != torch.float32
+            or self.fc2.weight.dtype != torch.float32
+            or torch.is_autocast_enabled("cpu")
+            or not torch.backends.mkldnn.is_available()
+            or not torch.backends.mkldnn.enabled
+            or not isinstance(self.fc1, nn.Linear)
+            or not isinstance(self.fc2, nn.Linear)
+            or torch.is_inference(self.fc1.weight)
+            or torch.is_inference(self.fc2.weight)
+            or not isinstance(self.act, nn.GELU)
+            or self.act.approximate != "none"
+            or not isinstance(self.norm, nn.Identity)
+            or x.shape[-1] < 256 or x.numel() // x.shape[-1] < 512
+            or not hasattr(torch.ops.mkldnn, "_reorder_linear_weight")
+            or not hasattr(torch.ops.mkldnn, "_linear_pointwise")
+        ):
+            return super().forward(x)
+
+        try:
+            hidden = self._packed_linear(self.fc1, x, "gelu")
+            return self._packed_linear(self.fc2, hidden, "none")
+        except (RuntimeError, NotImplementedError):
+            # Some PyTorch builds do not implement these CPU kernels. Keep
+            # the normal FP32 path available without repeated failed packing.
+            self._packed_weights.clear()
+            self._packing_failed = True
+            return super().forward(x)
+
+
 class Block(nn.Module):
     """Transformer blocks with support of window attention"""
 
@@ -535,6 +609,7 @@ class Block(nn.Module):
         cls_token: bool = False,
         dropout: float = 0.0,
         init_values: Optional[float] = None,
+        cpu_packed_mlp: bool = True,
     ):
         """
         Args:
@@ -578,8 +653,9 @@ class Block(nn.Module):
         self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
 
         self.norm2 = norm_layer(dim)
-        self.mlp = Mlp(
+        self.mlp = PackedMlp(
             in_features=dim,
+            cpu_packed=cpu_packed_mlp,
             hidden_features=int(dim * mlp_ratio),
             act_layer=act_layer,
             drop=(dropout, 0.0),
@@ -589,6 +665,7 @@ class Block(nn.Module):
         )
         self.dropout = nn.Dropout(dropout)
         self.window_size = window_size
+        self.inplace_cuda_residual = True
 
     def forward(self, x: Tensor, *, prepartitioned=False) -> Tensor:
         shortcut = x
@@ -604,8 +681,15 @@ class Block(nn.Module):
         if partition:
             x = window_unpartition(x, self.window_size, pad_hw, (H, W))
 
-        x = shortcut + self.dropout(self.drop_path(x))
-        x = x + self.dropout(self.drop_path(self.ls2(self.mlp(self.norm2(x)))))
+        if (self.inplace_cuda_residual and not self.training and not torch.is_grad_enabled()
+                and x.is_cuda and not torch.compiler.is_compiling()):
+            # Attention produced a fresh tensor. Reuse its storage for the
+            # residual and avoid another full-size allocation on CUDA.
+            x = torch.add(shortcut, x, out=x)
+            x.add_(self.ls2(self.mlp(self.norm2(x))))
+        else:
+            x = shortcut + self.dropout(self.drop_path(x))
+            x = x + self.dropout(self.drop_path(self.ls2(self.mlp(self.norm2(x)))))
 
         return x
 
@@ -650,6 +734,7 @@ class ViT(nn.Module):
         bias_patch_embed: bool = True,
         compile_mode: Optional[str] = None,
         use_act_checkpoint: bool = True,
+        cpu_packed_mlp: bool = True,
     ):
         """
         Args:
@@ -767,12 +852,13 @@ class ViT(nn.Module):
                 cls_token=self.retain_cls_token,
                 dropout=dropout,
                 init_values=init_values,
+                cpu_packed_mlp=cpu_packed_mlp,
             )
 
             self.blocks.append(block)
 
         self.return_interm_layers = return_interm_layers
-        self.reuse_windows = False  # experimental; benchmark before enabling
+        self.reuse_windows = None  # auto: reuse unpadded windows on CUDA only
         self.channel_list = (
             [embed_dim] * len(self.full_attn_ids)
             if return_interm_layers
@@ -830,7 +916,8 @@ class ViT(nn.Module):
         # windows tile the grid without padding. LayerNorm, MLP and eval-mode
         # residuals act independently per token; keep the same windows until
         # global attention instead of copying the grid twice per local block.
-        reuse = self.reuse_windows and not self.training and not torch.is_grad_enabled() and x.ndim == 4
+        reuse_windows = x.is_cuda if self.reuse_windows is None else self.reuse_windows
+        reuse = reuse_windows and not self.training and not torch.is_grad_enabled() and x.ndim == 4
         active_window = 0
         for i, blk in enumerate(self.blocks):
             window = blk.window_size
