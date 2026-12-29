@@ -54,7 +54,7 @@ jobs:
           from pathlib import Path
 
           # Upstream precomputes these two caches on CUDA unconditionally.
-          # Change only their device, not the model, operators or weights.
+          # Move only their device; retain the original operators and weights.
           for filename, original in (
               ("position_encoding.py", 'torch.zeros((1, 1) + size, device="cuda")'),
               ("decoder.py", 'feat_size, feat_size, device="cuda"'),
@@ -63,6 +63,41 @@ jobs:
               source = path.read_text()
               assert source.count(original) == 1, filename
               path.write_text(source.replace(original, original.replace('"cuda"', '"cpu"')))
+
+          # The pinned upstream fused MLP unconditionally casts its first
+          # projection to BF16. Its next Linear still has FP32 weights on CPU.
+          # Keep the original fused operator, but preserve FP32 on CPU.
+          path = Path("upstream/sam3/perflib/fused.py")
+          source = path.read_text()
+          casts = (
+              "    self = self.to(torch.bfloat16)\n"
+              "    mat1 = mat1.to(torch.bfloat16)\n"
+              "    mat2 = mat2.to(torch.bfloat16)\n"
+          )
+          assert source.count(casts) == 1, "Unexpected upstream fused MLP implementation"
+          path.write_text(source.replace(casts, "    if mat1.device.type != \"cpu\":\n" +
+              "".join("    " + line for line in casts.splitlines(keepends=True))))
+
+          # Exercise the actual patched helper and the following FP32 Linear.
+          # Load the module in isolation, avoiding GPU-only video imports.
+          import importlib.util
+          import torch
+
+          spec = importlib.util.spec_from_file_location("baseline_fused", path)
+          fused = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(fused)
+          with torch.inference_mode():
+              torch.manual_seed(0)
+              first = torch.nn.Linear(16, 32).eval()
+              second = torch.nn.Linear(32, 16).eval()
+              x = torch.randn(2, 3, 16)
+              for activation in (torch.nn.GELU, torch.nn.ReLU):
+                  hidden = fused.addmm_act(activation, first, x)
+                  assert hidden.dtype == torch.float32
+                  actual = second(hidden)
+                  expected = second(activation()(first(x)))
+                  torch.testing.assert_close(actual, expected)
+          print("Upstream CPU fused MLP FP32 smoke test passed")
           PY
       - name: Download shared official checkpoint
         env:
@@ -226,7 +261,7 @@ jobs:
               lines.append(f"| {row['image']} | {row['prompt']} | {old:,.1f} | {new:,.1f} | {old/new:.2f}× | {agreement} |")
           lines += ["", f"Runner: ubuntu-latest · {cpu} · 4 threads · PyTorch {torch.__version__}.",
               "FP32, 1008 px, confidence 0.3, text cache disabled; median of 3 after 1 warmup.",
-              f"Compared revision: `{report['revision']}`; upstream: `{report['baseline']}`.",
+              f"Compared revision: `{report['revision']}`; upstream: `{report['baseline']}` (CPU cache placement and FP32 fused MLP compatibility fixes).",
               "Counts are original/optimized. Agreement requires min mask IoU ≥ 0.995, boxes within 0.1 px and scores within 0.001."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("\n".join(lines) + "\n")
@@ -298,7 +333,7 @@ jobs:
               f"Last measured: **{report['date']} UTC** · ubuntu-latest · {safe(report['cpu'])} · 4 threads · PyTorch {safe(report['torch'])}.",
               "",
               "Median of 3 predictions after 1 warmup per image; FP32, 1008 px, confidence 0.3, text cache disabled. Model loading, disk I/O and rendering excluded.",
-              f"Original SAM 3: [`{report['baseline'][:7]}`](https://github.com/facebookresearch/sam3/commit/{report['baseline']}) (two CUDA cache allocations moved to CPU only). SAM3 Inference: [`{report['revision'][:7]}`](https://github.com/{os.environ['GITHUB_REPOSITORY']}/commit/{report['revision']}).",
+              f"Original SAM 3: [`{report['baseline'][:7]}`](https://github.com/facebookresearch/sam3/commit/{report['baseline']}) (CPU cache placement and FP32 fused MLP compatibility fixes). SAM3 Inference: [`{report['revision'][:7]}`](https://github.com/{os.environ['GITHUB_REPOSITORY']}/commit/{report['revision']}).",
               "Agreement: same nonzero object count, minimum score-ordered mask IoU ≥ 0.995, boxes within 0.1 px and confidence within 0.001. Counts shown as original/optimized.",
           ]
           path = Path("README.md")
