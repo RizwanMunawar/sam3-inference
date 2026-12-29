@@ -108,7 +108,7 @@ jobs:
         env:
           HF_HUB_OFFLINE: "1"
         run: |
-          python -I -m sam3_inference predict assets/images/dogs.jpg \
+          python -I -m sam3 predict assets/images/dogs.jpg \
             --model "$SAM3_TEST_CHECKPOINT" --device cpu --prompt dog --conf 0.3 \
             --output inference-results/cli-dogs.png --json inference-results/cli-dogs.json \
             --mask-output inference-results/cli-dogs.npz --yolo inference-results/cli-dogs.txt

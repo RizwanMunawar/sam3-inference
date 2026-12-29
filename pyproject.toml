@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.scripts]
-sam3-inference = "sam3_inference.cli:main"
+sam3-inference = "sam3.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov"]
@@ -51,7 +51,7 @@ visualization = ["matplotlib", "pandas", "scikit-image", "scikit-learn", "opencv
 "Upstream SAM3" = "https://github.com/facebookresearch/sam3"
 
 [tool.setuptools.packages.find]
-include = ["sam3", "sam3.*", "sam3_inference", "sam3_inference.*"]
+include = ["sam3", "sam3.*"]
 namespaces = true
 
 [tool.setuptools.package-data]

@@ -43,14 +43,15 @@ jobs:
           with ZipFile(wheel) as archive:
               names = archive.namelist()
               assert vocab in names
-              assert "sam3_inference/cli.py" in names
-              assert "sam3_inference/__main__.py" in names
+              assert "sam3/cli.py" in names
+              assert not any(name.startswith("sam3_inference/") for name in names)
               assert "sam3/__main__.py" in names
               assert any(name.endswith("/LICENSE") for name in names)
               assert not any(name.endswith((".pt", ".pth", ".ckpt", ".safetensors")) for name in names)
           with open_tar(source, "r:gz") as archive:
               names = archive.getnames()
               assert any(name.endswith("/" + vocab) for name in names)
+              assert not any("/sam3_inference/" in name or "/docs/" in name for name in names)
               assert not any(name.endswith((".pt", ".pth", ".ckpt", ".safetensors")) for name in names)
           PY
       - name: Verify installed CLI without loading model dependencies
@@ -61,17 +62,18 @@ jobs:
           "$RUNNER_TEMP/package-venv/bin/sam3-inference" --version
           "$RUNNER_TEMP/package-venv/bin/sam3-inference" predict --help
           "$RUNNER_TEMP/package-venv/bin/sam3-inference" track --help
-          "$RUNNER_TEMP/package-venv/bin/python" -I -m sam3_inference --help
+          "$RUNNER_TEMP/package-venv/bin/python" -I -m sam3 --help
           "$RUNNER_TEMP/package-venv/bin/python" -I - <<'PY'
           import sys
           from importlib.metadata import distribution
-          import sam3_inference
+          import sam3
 
           dist = distribution("sam3-inference")
-          assert sam3_inference.__version__ == dist.version
+          assert sam3.__version__ == dist.version
           assert any(ep.name == "sam3-inference" for ep in dist.entry_points)
           assert "torch" not in sys.modules
-          assert "sam3" not in sys.modules
+          assert "sam3.model_builder" not in sys.modules
+          assert "sam3.api" not in sys.modules
           PY
       - name: Verify release tag and distribution version
         if: ${{ github.event_name == 'release' }}
