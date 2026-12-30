@@ -24,15 +24,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && '["pytorch","openvino"]' || '["pytorch"]') }}
-    # OpenVINO is experimental; its results and failures are reported
-    # independently without blocking publication of the default PyTorch table.
-    continue-on-error: ${{ matrix.backend == 'openvino' }}
     env:
-      BACKBONE_BACKEND: ${{ matrix.backend }}
       CUDA_VISIBLE_DEVICES: ""
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"
@@ -54,9 +46,7 @@ jobs:
       - name: Install shared CPU dependencies
         run: |
           python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
-          extra=""
-          if [ "$BACKBONE_BACKEND" = "openvino" ]; then extra="[openvino]"; fi
-          python -m pip install "./optimized$extra" "setuptools<81" triton==3.3.0 einops scipy psutil "opencv-python-headless<4.12"
+          python -m pip install ./optimized "setuptools<81" triton==3.3.0 einops scipy psutil "opencv-python-headless<4.12"
           python -m pip check
       - name: Enable CPU-only upstream execution
         run: |
@@ -214,7 +204,7 @@ jobs:
               from sam3 import SAM3
               # Disable text caching to compare identical fresh-prompt workloads.
               model = SAM3(checkpoint, device="cpu", imgsz=1008, backbone_precision="fp32",
-                  text_cache_size=0, backbone_backend=os.environ["BACKBONE_BACKEND"])
+                  text_cache_size=0)
 
               def predict(image, prompt):
                   result = model.predict(image, prompts=prompt, conf=0.3)
@@ -250,9 +240,6 @@ jobs:
                   projections = sum(int(block.attn.qkv._packed is not None) + int(block.attn.proj._packed is not None)
                                     for block in blocks)
                   print(f"FP32 oneDNN packed MLP layers: {packed}/{len(blocks)}; projections: {projections}/{2*len(blocks)}", flush=True)
-                  if os.environ["BACKBONE_BACKEND"] == "openvino":
-                      assert model.processor.model.backbone.vision_backbone.openvino_backbone.compiled is not None
-                      print("OpenVINO FP32 compiled backbone verified", flush=True)
           """
 
           rows = []
@@ -291,7 +278,7 @@ jobs:
           with checkpoint.open("rb") as stream:
               checkpoint_hash = hashlib.file_digest(stream, "sha256").hexdigest()
           report = dict(rows=rows, cpu=cpu, torch=str(torch.__version__),
-              backend=os.environ["BACKBONE_BACKEND"],
+              backend="pytorch",
               checkpoint_sha256=checkpoint_hash, baseline=os.environ["BASELINE_SHA"],
               revision=os.environ["GITHUB_SHA"], date=datetime.now(timezone.utc).date().isoformat())
           Path("cpu-results.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
@@ -321,7 +308,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: cpu-inference-results-${{ matrix.backend }}
+          name: cpu-inference-results-pytorch
           path: cpu-results.json
           if-no-files-found: error
           retention-days: 14
