@@ -30,7 +30,6 @@ class Sam3DualViTDetNeck(nn.Module):
         """
         super().__init__()
         self.trunk = trunk
-        self.openvino_backbone = None
         self.position_encoding = position_encoding
         self.convs = nn.ModuleList()
 
@@ -106,8 +105,7 @@ class Sam3DualViTDetNeck(nn.Module):
         Optional[List[torch.Tensor]],
         Optional[List[torch.Tensor]],
     ]:
-        xs = (self.openvino_backbone(tensor_list) if self.openvino_backbone is not None
-              else self.trunk(tensor_list))
+        xs = self.trunk(tensor_list)
         sam3_out, sam3_pos = [], []
         sam2_out, sam2_pos = None, None
         if self.sam2_convs is not None:
