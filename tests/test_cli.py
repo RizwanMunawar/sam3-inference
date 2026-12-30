@@ -58,7 +58,6 @@ class TestCLI(unittest.TestCase):
         self.assertIn("1 detections", stdout)
         constructor.assert_called_once_with(
             self.weights, device="cpu", imgsz=1008, backbone_precision="fp32", compile=False,
-            backbone_backend="pytorch",
         )
         constructor.return_value.predict.assert_called_once_with(
             self.source, ["dog", "cat"], conf=0.3, return_masks=True, prune_masks=False,

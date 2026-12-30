@@ -97,7 +97,7 @@ def apply_rotary_enc_pair(qk: Tensor, freqs_cis: Tensor) -> Tensor:
 class PackedProjection(nn.Linear):
     """FP32 oneDNN weight packing for large CPU attention projections."""
 
-    def __init__(self, *args, cpu_packed=True, **kwargs):
+    def __init__(self, *args, cpu_packed=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.cpu_packed = cpu_packed
         self._packed = None
@@ -396,7 +396,7 @@ class Attention(nn.Module):
         rope_theta: float = 10000.0,
         rope_pt_size: Optional[Tuple[int, int]] = None,
         rope_interp: bool = False,
-        cpu_packed_attention: bool = True,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:
@@ -574,7 +574,7 @@ class PackedMlp(Mlp):
     training, autocast, and unsupported backends use the ordinary MLP.
     """
 
-    def __init__(self, *args, cpu_packed=True, **kwargs):
+    def __init__(self, *args, cpu_packed=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.cpu_packed = cpu_packed
         self._packed_weights = {}
@@ -663,8 +663,8 @@ class Block(nn.Module):
         cls_token: bool = False,
         dropout: float = 0.0,
         init_values: Optional[float] = None,
-        cpu_packed_mlp: bool = True,
-        cpu_packed_attention: bool = True,
+        cpu_packed_mlp: bool = False,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:
@@ -790,8 +790,8 @@ class ViT(nn.Module):
         bias_patch_embed: bool = True,
         compile_mode: Optional[str] = None,
         use_act_checkpoint: bool = True,
-        cpu_packed_mlp: bool = True,
-        cpu_packed_attention: bool = True,
+        cpu_packed_mlp: bool = False,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:

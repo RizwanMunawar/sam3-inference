@@ -111,9 +111,31 @@ sam3-inference --help
 | `imgsz=672` or `336` | Reduce input resolution. |
 | `backbone_precision="bf16"` or `"fp16"` | Enable mixed-precision backbone inference (FP16 requires CUDA). |
 
-Full-resolution FP32 segmentation is the default. Supported CPUs cache oneDNN-packed MLP and attention projection weights. Set `cpu_packed_mlp=False, cpu_packed_attention=False` to reduce memory usage. CUDA inference reuses unpadded attention windows and rotates query/key features together. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
+Full-resolution FP32 segmentation is the default. Standard PyTorch FP32 linear layers are the default: enabling oneDNN weight packing for all layers regressed the measured CPU workload. On hardware where packing is faster, opt in with `cpu_packed_mlp=True, cpu_packed_attention=True` after benchmarking. The image API skips causal text suffix padding while keeping the original mask and tensor shapes. CUDA inference reuses unpadded attention windows and rotates query/key features together. TF32 is disabled by default on CUDA for strict FP32. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
 
 For CUDA, `SAM3("sam3.pt", device="cuda", compile=True)` enables PyTorch compilation; measure after warmup.
+
+### Reproduce the FP32 comparison
+
+The PR CPU check uses three fresh images, one warmup and three timed predictions each,
+with the same checkpoint, 1008 px, full masks, confidence 0.3 and no text caching.
+For CPU or CUDA, install the appropriate PyTorch build and shared dependencies (including
+upstream requirements), then use a **disposable clean** upstream checkout:
+
+```bash
+git clone https://github.com/facebookresearch/sam3.git ../sam3-upstream
+git -C ../sam3-upstream checkout 8a0d491a3db545df8ef4a72893a01dbb5de8a33d
+python .github/scripts/prepare_upstream.py ../sam3-upstream --device cuda
+python .github/scripts/compare_inference.py --upstream ../sam3-upstream --optimized . --checkpoint sam3.pt --device cuda
+```
+
+Replace both `cuda` arguments with `cpu` for CPU inference. The preparation script
+removes upstream's explicit BF16 casts and fixes CPU-only device placement when needed.
+Add `--packed` for an optional CPU packing A/B comparison. The report includes synchronized
+end-to-end timings (including transfer of results to CPU), separate stage probes, output
+parity and whether the 2× target was achieved. These are measurements, not a guaranteed
+speedup. CUDA results require a CUDA-capable runner.
+
 
 ## License
 

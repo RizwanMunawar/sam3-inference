@@ -153,6 +153,8 @@ def test_speed_options_propagate_to_builder_and_processor(monkeypatch):
     monkeypatch.setattr("sam3.api.Sam3Processor", processor)
     SAM3(device="cpu", imgsz=672, backbone_precision="bf16")
     assert builder.call_args.kwargs["resolution"] == 672
+    assert builder.call_args.kwargs["cpu_packed_mlp"] is False
+    assert builder.call_args.kwargs["cpu_packed_attention"] is False
     assert processor.call_args.kwargs["resolution"] == 672
     assert processor.call_args.kwargs["backbone_precision"] == "bf16"
     with pytest.raises(ValueError, match="imgsz"):
@@ -234,14 +236,3 @@ def test_prepared_sessions_isolate_state_and_source(model):
         assert model.processor.set_image.call_count == 2
         with pytest.raises(ValueError):
             first.predict("")
-
-
-def test_openvino_rejects_incompatible_device_and_precision():
-    with pytest.raises(ValueError, match="OpenVINO requires"):
-        SAM3(device="cuda", backbone_backend="openvino")
-    with pytest.raises(ValueError, match="OpenVINO requires"):
-        SAM3(device="cpu", backbone_backend="openvino", backbone_precision="bf16")
-    with pytest.raises(ValueError, match="OpenVINO requires"):
-        SAM3(device="cpu", backbone_backend="openvino", compile=True)
-    with pytest.raises(ValueError, match="backbone_backend"):
-        SAM3(device="cpu", backbone_backend="unknown")

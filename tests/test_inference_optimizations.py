@@ -158,3 +158,30 @@ def test_combined_rope_matches_two_projections():
                                atol=0, rtol=0)
 
 
+
+
+def test_trim_causal_text_padding_preserves_valid_features():
+    from sam3.model.text_encoder_ve import VETextEncoder
+
+    torch.manual_seed(41)
+    tokens = torch.tensor([[1, 0, 4, 2, 0, 0, 0, 0], [1, 3, 2, 0, 0, 0, 0, 0]])
+    model = VETextEncoder(16, lambda *args, **kwargs: tokens, width=32,
+                          heads=4, layers=2, context_length=8, vocab_size=16).eval()
+    nn.init.normal_(model.encoder.positional_embedding, std=0.02)
+    nn.init.normal_(model.encoder.text_projection, std=0.02)
+    lengths = []
+    hook = model.encoder.register_forward_pre_hook(lambda _, args: lengths.append(args[0].shape[1]))
+    with torch.inference_mode():
+        mask, reference, embeds = model(["a", "b"], device="cpu")
+        model.trim_padding = True
+        new_mask, optimized, new_embeds = model(["a", "b"], device="cpu")
+        assert lengths == [8, 4]
+        assert torch.equal(mask, new_mask)
+        assert torch.equal(embeds, new_embeds)
+        assert reference.shape == optimized.shape
+        torch.testing.assert_close(reference[~mask.T], optimized[~mask.T], atol=1e-6, rtol=1e-5)
+        assert torch.count_nonzero(optimized[4:]) == 0
+        model.train()
+        model(["a", "b"], device="cpu")
+        assert lengths[-1] == 8
+    hook.remove()

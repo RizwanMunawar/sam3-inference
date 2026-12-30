@@ -46,8 +46,6 @@ def build_parser():
     image.add_argument("--conf", "--confidence", type=_range_01, default=0.5)
     image.add_argument("--imgsz", type=int, choices=(336, 672, 1008), default=1008)
     image.add_argument("--backbone-precision", choices=("fp32", "bf16", "fp16"), default="fp32")
-    image.add_argument("--backbone-backend", choices=("pytorch", "openvino"), default="pytorch",
-                       help="Visual backbone execution backend (OpenVINO is CPU FP32 only)")
     image.add_argument("--compile", action="store_true", help="Compile the PyTorch model where supported")
     modes = image.add_mutually_exclusive_group()
     modes.add_argument("--detect-only", action="store_true", help="Skip mask decoding")
@@ -113,7 +111,6 @@ def _run_predict(args):
     model = SAM3(
         args.model, device=args.device, imgsz=args.imgsz,
         backbone_precision=args.backbone_precision, compile=args.compile,
-        backbone_backend=args.backbone_backend,
     )
     result = model.predict(
         args.source, prompts, conf=args.conf,

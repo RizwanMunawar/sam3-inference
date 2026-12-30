@@ -41,17 +41,12 @@ from sam3.model.vl_combiner import SAM3VLBackbone
 from sam3.sam.transformer import RoPEAttention
 
 
-# Setup TensorFloat-32 for Ampere GPUs if available
-def _setup_tf32() -> None:
-    """Enable TensorFloat-32 for Ampere GPUs if available."""
-    if torch.cuda.is_available():
-        device_props = torch.cuda.get_device_properties(0)
-        if device_props.major >= 8:
-            torch.backends.cuda.matmul.allow_tf32 = True
-            torch.backends.cudnn.allow_tf32 = True
-
-
-_setup_tf32()
+# Keep FP32 inference strict on CUDA instead of silently enabling TensorFloat-32.
+# As with the original builder, these process-wide PyTorch backend settings
+# are applied on import; callers may explicitly opt into TF32 afterwards.
+if torch.cuda.is_available():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
 
 
 def _create_position_encoding(precompute_resolution=None):
@@ -65,7 +60,7 @@ def _create_position_encoding(precompute_resolution=None):
     )
 
 
-def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=True, cpu_packed_attention=True):
+def _create_vit_backbone(compile_mode=None, resolution=1008, cpu_packed_mlp=False, cpu_packed_attention=False):
     """Create ViT backbone for visual feature extraction."""
     return ViT(
         img_size=resolution,
@@ -486,7 +481,7 @@ def _create_text_encoder(bpe_path: str) -> VETextEncoder:
 
 
 def _create_vision_backbone(
-    compile_mode=None, enable_inst_interactivity=True, resolution=1008, cpu_packed_mlp=True, cpu_packed_attention=True
+    compile_mode=None, enable_inst_interactivity=True, resolution=1008, cpu_packed_mlp=False, cpu_packed_attention=False
 ) -> Sam3DualViTDetNeck:
     """Create SAM3 visual backbone with ViT and neck."""
     # Position encoding
@@ -567,8 +562,9 @@ def build_sam3_image_model(
     enable_inst_interactivity=False,
     compile=False,
     resolution=1008,
-    cpu_packed_mlp=True,
-    cpu_packed_attention=True,
+    cpu_packed_mlp=False,
+    cpu_packed_attention=False,
+    trim_text_padding=False,
 ):
     """
     Build SAM3 image model
@@ -582,7 +578,9 @@ def build_sam3_image_model(
         enable_inst_interactivity: Whether to enable instance interactivity (SAM 1 task)
         compile_mode: To enable compilation, set to "default"
         resolution: Square input size (336, 672, or 1008)
-        cpu_packed_mlp: Cache FP32 oneDNN-packed vision MLP weights when supported.
+        cpu_packed_mlp: Opt in to FP32 oneDNN-packed vision MLP weights.
+        cpu_packed_attention: Opt in to FP32 oneDNN-packed attention projections.
+        trim_text_padding: Skip masked causal text suffixes (image inference only).
 
     Returns:
         A SAM3 image model
@@ -605,6 +603,7 @@ def build_sam3_image_model(
 
     # Create text components
     text_encoder = _create_text_encoder(bpe_path)
+    text_encoder.trim_padding = trim_text_padding
 
     # Create visual-language backbone
     backbone = _create_vl_backbone(vision_encoder, text_encoder)

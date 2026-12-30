@@ -268,6 +268,9 @@ class VETextEncoder(nn.Module):
         self.context_length = context_length
         self.use_ln_post = use_ln_post
         self.tokenizer = tokenizer
+        # Only enabled for the public image inference API, whose grounding
+        # heads mask padding. Low-level callers retain all token features.
+        self.trim_padding = False
 
         self.encoder = TextTransformer(
             context_length=self.context_length,
@@ -294,24 +297,39 @@ class VETextEncoder(nn.Module):
             assert input_boxes is None or len(input_boxes) == 0, "not supported"
 
             # Encode the text
-            tokenized = self.tokenizer(text, context_length=self.context_length).to(
-                device
-            )  # [b, seq_len]
+            tokenized = self.tokenizer(text, context_length=self.context_length)
+            # Causal attention cannot see suffix padding. Find the last nonzero
+            # token on CPU, before transfer, without a GPU synchronization.
+            # Preserve interior zeros and the original mask/embedding shapes.
+            active_length = tokenized.shape[1]
+            if (self.trim_padding and not self.training and not torch.is_grad_enabled()
+                    and self.encoder.attn_mask is not None
+                    and tokenized.device.type == "cpu" and not torch.compiler.is_compiling()):
+                columns = tokenized.ne(0).any(dim=0).nonzero(as_tuple=True)[0]
+                if columns.numel():
+                    active_length = int(columns[-1]) + 1
+            tokenized = tokenized.to(device)  # [b, seq_len]
             text_attention_mask = (tokenized != 0).bool()
 
             # manually embed the tokens
             inputs_embeds = self.encoder.token_embedding(
                 tokenized
             )  # [b, seq_len, d=1024]
-            _, text_memory = self.encoder(tokenized)  # [b, seq_len, d=1024]
+            _, text_memory = self.encoder(tokenized[:, :active_length])
 
-            assert text_memory.shape[1] == inputs_embeds.shape[1]
+            assert text_memory.shape[1] == active_length
             # Invert attention mask because its the opposite in pytorch transformer
             text_attention_mask = text_attention_mask.ne(1)
             # Transpose memory because pytorch's attention expects sequence first
             text_memory = text_memory.transpose(0, 1)
             # Resize the encoder hidden states to be of the same d_model as the decoder
             text_memory_resized = self.resizer(text_memory)
+            if active_length < tokenized.shape[1]:
+                # These suffix entries are masked by all image grounding heads.
+                # Keep the fixed context shape to preserve downstream layouts.
+                text_memory_resized = torch.nn.functional.pad(
+                    text_memory_resized, (0, 0, 0, 0, 0, tokenized.shape[1] - active_length)
+                )
         else:
             # The text is already encoded, use as is.
             text_attention_mask, text_memory_resized, tokenized = text
