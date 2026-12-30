@@ -113,19 +113,6 @@ sam3-inference --help
 
 Full-resolution FP32 segmentation is the default. Supported CPUs cache oneDNN-packed MLP and attention projection weights. Set `cpu_packed_mlp=False, cpu_packed_attention=False` to reduce memory usage. CUDA inference reuses unpadded attention windows and rotates query/key features together. Reduced resolution, mixed precision, and opt-in mask pruning may affect outputs; validate on your data.
 
-### OpenVINO CPU (experimental)
-
-```bash
-pip install "sam3-inference[openvino] @ git+https://github.com/RizwanMunawar/sam3-inference.git"
-```
-
-```python
-model = SAM3("sam3.pt", device="cpu", backbone_backend="openvino")
-results = model.predict("image.jpg", prompts="dog")
-```
-
-OpenVINO compiles the FP32 visual backbone for a single image at the configured resolution. The first prediction includes compilation and feature parity validation; larger batches use PyTorch. The experimental backend requires additional memory. Its real-checkpoint output agreement and timing are reported separately in PR and manual CPU comparison runs.
-
 For CUDA, `SAM3("sam3.pt", device="cuda", compile=True)` enables PyTorch compilation; measure after warmup.
 
 ## License
