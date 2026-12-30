@@ -104,22 +104,10 @@ class SAM3:
     def __init__(
         self, model=None, device=None, *, compile=False, text_cache_size=16,
         imgsz=1008, backbone_precision="fp32", cpu_packed_mlp=True,
-        cpu_packed_attention=True, backbone_backend="pytorch",
+        cpu_packed_attention=True,
     ):
         """Use a local checkpoint, or download the default SAM 3 weights."""
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        if backbone_backend not in ("pytorch", "openvino"):
-            raise ValueError("backbone_backend must be pytorch or openvino")
-        if backbone_backend == "openvino":
-            if torch.device(self.device).type != "cpu" or backbone_precision != "fp32" or compile:
-                raise ValueError("OpenVINO requires device='cpu', FP32 and compile=False")
-            # Export the standard graph, not the private oneDNN operators.
-            cpu_packed_mlp = cpu_packed_attention = False
-            from .model.openvino_backend import OpenVINOBackbone
-            try:
-                import openvino  # noqa: F401
-            except ImportError as exc:
-                raise ImportError("Install sam3-inference[openvino] to use the OpenVINO backend") from exc
         if model is not None and not Path(model).is_file():
             raise FileNotFoundError(f"Checkpoint not found: {model}")
         if type(imgsz) is not int or imgsz not in (336, 672, 1008):
@@ -132,9 +120,6 @@ class SAM3:
             cpu_packed_mlp=cpu_packed_mlp,
             cpu_packed_attention=cpu_packed_attention,
         )
-        if backbone_backend == "openvino":
-            neck = network.backbone.vision_backbone
-            neck.openvino_backbone = OpenVINOBackbone(neck.trunk, imgsz)
         self.processor = Sam3Processor(
             network, device=self.device, text_cache_size=text_cache_size,
             resolution=imgsz, backbone_precision=backbone_precision,
