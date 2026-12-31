@@ -71,7 +71,7 @@ jobs:
         run: |
           python optimized/.github/scripts/compare_inference.py \
             --upstream upstream --optimized optimized --checkpoint "$SAM3_CHECKPOINT" \
-            --device cpu --output cpu-results.json
+            --device cpu --packed --output cpu-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: cpu-inference-results-pytorch
