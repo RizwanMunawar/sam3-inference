@@ -21,7 +21,7 @@ parser.add_argument("--checkpoint", type=Path, required=True)
 parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
 parser.add_argument("--threads", type=int, default=4)
 parser.add_argument("--output", type=Path, default=Path("inference-results.json"))
-parser.add_argument("--packed", action="store_true", help="Also measure the unpacked CPU fallback (CPU only)")
+parser.add_argument("--packed", action="store_true", help="Also measure opt-in oneDNN packing (CPU only)")
 args = parser.parse_args()
 if args.device == "cuda" and not torch.cuda.is_available():
     parser.error("CUDA device unavailable")
@@ -76,8 +76,8 @@ else:
     from sam3 import SAM3
     # Disable text caching to compare identical fresh-prompt workloads.
     model = SAM3(checkpoint, device=device, imgsz=1008, backbone_precision="fp32",
-        text_cache_size=0, cpu_packed_mlp=variant != "unpacked",
-        cpu_packed_attention=variant != "unpacked")
+        text_cache_size=0, cpu_packed_mlp=variant == "packed",
+        cpu_packed_attention=variant == "packed")
     processor = model.processor
 
     def predict(image, prompt):
@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
     variants = [("original", args.upstream.resolve(strict=True)), ("optimized", workspace)]
     if args.packed:
-        variants.append(("unpacked", workspace))
+        variants.append(("packed", workspace))
     for variant, root in variants:
         output = temp / variant
         output.mkdir()
@@ -185,9 +185,9 @@ with tempfile.TemporaryDirectory() as temp:
                 original_prompt_ms=float(original["prompt_ms"]),
                 optimized_prompt_ms=float(optimized["prompt_ms"])))
             if args.packed:
-                with np.load(temp / "unpacked" / f"{filename}.npz") as packed:
-                    rows[-1]["unpacked_ms"] = statistics.median(packed["timings"])
-                    rows[-1]["unpacked_agrees"] = bool(
+                with np.load(temp / "packed" / f"{filename}.npz") as packed:
+                    rows[-1]["packed_ms"] = statistics.median(packed["timings"])
+                    rows[-1]["packed_agrees"] = bool(
                         np.array_equal(original["masks"], packed["masks"]) and
                         original["boxes"].shape == packed["boxes"].shape and
                         np.allclose(original["boxes"], packed["boxes"], rtol=0, atol=0.1) and
@@ -242,9 +242,9 @@ for row in rows:
                  f"{row['original_prompt_ms']:.1f} | {row['optimized_prompt_ms']:.1f} | "
                  f"{'met' if row['target_met'] else 'not met'} |")
 if args.packed:
-    lines += ["", "CPU unpacked fallback A/B (median ms; mask bitwise agreement):"]
+    lines += ["", "Opt-in packed CPU A/B (median ms; mask bitwise agreement):"]
     for row in rows:
-        lines.append(f"- {row['image']}: {row['unpacked_ms']:.1f} ms; agreement {row['unpacked_agrees']}")
+        lines.append(f"- {row['image']}: {row['packed_ms']:.1f} ms; agreement {row['packed_agrees']}")
 print("\n".join(lines))
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
