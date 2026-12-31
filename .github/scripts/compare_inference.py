@@ -21,7 +21,7 @@ parser.add_argument("--checkpoint", type=Path, required=True)
 parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
 parser.add_argument("--threads", type=int, default=4)
 parser.add_argument("--output", type=Path, default=Path("inference-results.json"))
-parser.add_argument("--packed", action="store_true", help="Also measure opt-in oneDNN packing (CPU only)")
+parser.add_argument("--packed", action="store_true", help="Also measure the unpacked CPU fallback (CPU only)")
 args = parser.parse_args()
 if args.device == "cuda" and not torch.cuda.is_available():
     parser.error("CUDA device unavailable")
@@ -76,8 +76,8 @@ else:
     from sam3 import SAM3
     # Disable text caching to compare identical fresh-prompt workloads.
     model = SAM3(checkpoint, device=device, imgsz=1008, backbone_precision="fp32",
-        text_cache_size=0, cpu_packed_mlp=variant == "packed",
-        cpu_packed_attention=variant == "packed")
+        text_cache_size=0, cpu_packed_mlp=variant != "unpacked",
+        cpu_packed_attention=variant != "unpacked")
     processor = model.processor
 
     def predict(image, prompt):
@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
     variants = [("original", args.upstream.resolve(strict=True)), ("optimized", workspace)]
     if args.packed:
-        variants.append(("packed", workspace))
+        variants.append(("unpacked", workspace))
     for variant, root in variants:
         output = temp / variant
         output.mkdir()
@@ -185,9 +185,9 @@ with tempfile.TemporaryDirectory() as temp:
                 original_prompt_ms=float(original["prompt_ms"]),
                 optimized_prompt_ms=float(optimized["prompt_ms"])))
             if args.packed:
-                with np.load(temp / "packed" / f"{filename}.npz") as packed:
-                    rows[-1]["packed_ms"] = statistics.median(packed["timings"])
-                    rows[-1]["packed_agrees"] = bool(
+                with np.load(temp / "unpacked" / f"{filename}.npz") as packed:
+                    rows[-1]["unpacked_ms"] = statistics.median(packed["timings"])
+                    rows[-1]["unpacked_agrees"] = bool(
                         np.array_equal(original["masks"], packed["masks"]) and
                         original["boxes"].shape == packed["boxes"].shape and
                         np.allclose(original["boxes"], packed["boxes"], rtol=0, atol=0.1) and
@@ -204,8 +204,16 @@ report = dict(rows=rows, cpu=cpu, torch=str(torch.__version__),
     gpu=torch.cuda.get_device_name(0) if args.device == "cuda" else None,
     checkpoint_sha256=checkpoint_hash, baseline=subprocess.check_output(["git", "-C", str(args.upstream), "rev-parse", "HEAD"], text=True).strip(),
     revision=os.environ.get("GITHUB_SHA") or subprocess.check_output(["git", "-C", str(workspace), "rev-parse", "HEAD"], text=True).strip(), date=datetime.now(timezone.utc).date().isoformat())
-args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-print(json.dumps(report, indent=2))
+def json_native(value):
+    """Normalize NumPy scalar results from benchmark computations."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    raise TypeError(f"Cannot serialize {type(value).__name__}")
+
+args.output.write_text(json.dumps(report, indent=2, allow_nan=False, default=json_native) + "\n")
+print(json.dumps(report, indent=2, default=json_native))
 
 # Show the same comparison in the PR check without committing to its
 # branch or pushing unmerged PR measurements to the public README.
@@ -234,9 +242,9 @@ for row in rows:
                  f"{row['original_prompt_ms']:.1f} | {row['optimized_prompt_ms']:.1f} | "
                  f"{'met' if row['target_met'] else 'not met'} |")
 if args.packed:
-    lines += ["", "Opt-in packed CPU A/B (median ms; mask bitwise agreement):"]
+    lines += ["", "CPU unpacked fallback A/B (median ms; mask bitwise agreement):"]
     for row in rows:
-        lines.append(f"- {row['image']}: {row['packed_ms']:.1f} ms; agreement {row['packed_agrees']}")
+        lines.append(f"- {row['image']}: {row['unpacked_ms']:.1f} ms; agreement {row['unpacked_agrees']}")
 print("\n".join(lines))
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
