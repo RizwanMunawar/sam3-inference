@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as temp:
             rows.append(dict(image=filename, prompt=prompt, original_ms=old_ms,
                 optimized_ms=new_ms, original_count=len(a), optimized_count=len(b),
                 min_iou=min_iou, agrees=bool(agrees), speedup=old_ms/new_ms,
-                target_met=old_ms/new_ms >= 2.0,
+                target_met=bool(old_ms/new_ms >= 2.0),
                 original_image_ms=float(original["image_ms"]),
                 optimized_image_ms=float(optimized["image_ms"]),
                 original_prompt_ms=float(original["prompt_ms"]),
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory() as temp:
             if args.packed:
                 with np.load(temp / "packed" / f"{filename}.npz") as packed:
                     rows[-1]["packed_ms"] = statistics.median(packed["timings"])
-                    rows[-1]["packed_agrees"] = (
+                    rows[-1]["packed_agrees"] = bool(
                         np.array_equal(original["masks"], packed["masks"]) and
                         original["boxes"].shape == packed["boxes"].shape and
                         np.allclose(original["boxes"], packed["boxes"], rtol=0, atol=0.1) and
