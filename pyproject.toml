@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sam3-inference"
 dynamic = ["version"]
-description = "Developer-friendly SAM 3 image inference, annotation, and video tracking"
+description = "Speed-focused SAM 3 inference with original weights and accuracy-preserving full-resolution defaults"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-SAM"
 license-files = ["LICENSE"]
 authors = [
-    {name = "Meta AI Research"}
+    {name = "Muhammad Rizwan Munawar"}
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -34,16 +34,15 @@ dependencies = [
     "huggingface_hub",
     "Pillow",
     "pycocotools",
-    "einops",
 ]
 
 [project.scripts]
-sam3-inference = "sam3_inference.cli:main"
+sam3-inference = "sam3.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov"]
 video = ["opencv-python<4.12", "decord", "scipy", "scikit-image", "psutil"]
-visualization = ["matplotlib", "pandas", "scikit-image", "scikit-learn", "opencv-python<4.12"]
+visualization = ["opencv-python<4.12"]
 
 [project.urls]
 "Homepage" = "https://github.com/RizwanMunawar/sam3-inference"
@@ -51,7 +50,7 @@ visualization = ["matplotlib", "pandas", "scikit-image", "scikit-learn", "opencv
 "Upstream SAM3" = "https://github.com/facebookresearch/sam3"
 
 [tool.setuptools.packages.find]
-include = ["sam3", "sam3.*", "sam3_inference", "sam3_inference.*"]
+include = ["sam3", "sam3.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
@@ -59,42 +58,6 @@ sam3 = ["assets/*.gz"]
 
 [tool.setuptools.dynamic]
 version = {attr = "sam3.__version__"}
-
-[tool.black]
-line-length = 88
-target-version = ['py38', 'py39', 'py310', 'py311', 'py312']
-include = '\.pyi?$'
-
-[tool.isort]
-profile = "black"
-multi_line_output = 3
-
-[tool.usort]
-first_party_detection = false
-
-[tool.ufmt]
-formatter = "ruff-api"
-
-[tool.mypy]
-python_version = "3.12"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-
-[[tool.mypy.overrides]]
-module = [
-    "torch.*",
-    "torchvision.*",
-    "timm.*",
-    "numpy.*",
-    "PIL.*",
-    "tqdm.*",
-    "ftfy.*",
-    "regex.*",
-    "iopath.*",
-]
-ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

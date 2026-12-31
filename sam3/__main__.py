@@ -1,6 +1,6 @@
-"""Allow python -m sam3 for compatibility with the existing import namespace."""
+"""Allow python -m sam3."""
 
-from sam3_inference.cli import main
+from .cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 from PIL import Image
 
-import sam3_inference
-from sam3_inference.cli import main
+import sam3
+from sam3.cli import main
 
 
 class TestCLI(unittest.TestCase):
@@ -47,7 +47,7 @@ class TestCLI(unittest.TestCase):
         labels = self.root / "out" / "labels.txt"
         json_path = self.root / "out" / "detections.json"
         masks = self.root / "out" / "masks.npz"
-        with patch.dict(sam3_inference.__dict__, {"SAM3": constructor}):
+        with patch.dict(sam3.__dict__, {"SAM3": constructor}):
             code, stdout, stderr = self.invoke(
                 "predict", self.source, "--weights", self.weights,
                 "-p", "dog", "-p", "cat", "--device", "cpu", "--conf", 0.3,
@@ -73,7 +73,7 @@ class TestCLI(unittest.TestCase):
     def test_detection_only(self):
         constructor = Mock()
         constructor.return_value.predict.return_value = MagicMock()
-        with patch.dict(sam3_inference.__dict__, {"SAM3": constructor}):
+        with patch.dict(sam3.__dict__, {"SAM3": constructor}):
             code, _, stderr = self.invoke(
                 "predict", self.source, "-p", "car", "--detect-only", "-o", self.root / "out.png",
             )
@@ -85,7 +85,7 @@ class TestCLI(unittest.TestCase):
 
     def test_invalid_paths_and_modes_prevent_model_loading(self):
         constructor = Mock()
-        with patch.dict(sam3_inference.__dict__, {"SAM3": constructor}):
+        with patch.dict(sam3.__dict__, {"SAM3": constructor}):
             for argv in (
                 ("predict", self.source, "-p", "dog", "-o", self.source),
                 ("predict", self.source, "-p", "dog", "--detect-only", "--mask-output", self.root / "m.npz"),
@@ -104,7 +104,7 @@ class TestCLI(unittest.TestCase):
         video.touch()
         output = self.root / "tracked.mp4"
         constructor = Mock()
-        with patch.dict(sam3_inference.__dict__, {"SAM3Video": constructor}):
+        with patch.dict(sam3.__dict__, {"SAM3Video": constructor}):
             code, stdout, stderr = self.invoke(
                 "track", video, "-p", "person", "--model", self.weights, "-o", output,
             )
@@ -132,14 +132,30 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 2)
 
 
-def test_public_import_aliases():
-    import sam3
+def test_public_exports():
+    from sam3.api import SAM3, Results, ImageSession
+    from sam3.video import SAM3Video, VideoResults
+    from sam3.model_builder import build_sam3_image_model
 
-    assert sam3_inference.SAM3 is sam3.SAM3
-    assert sam3_inference.Results is sam3.Results
-    assert sam3_inference.SAM3Video is sam3.SAM3Video
-    assert sam3_inference.VideoResults is sam3.VideoResults
-    assert sam3_inference.__version__ == sam3.__version__
+    assert sam3.SAM3 is SAM3
+    assert sam3.Results is Results
+    assert sam3.ImageSession is ImageSession
+    assert sam3.SAM3Video is SAM3Video
+    assert sam3.VideoResults is VideoResults
+    assert sam3.build_sam3_image_model is build_sam3_image_model
+
+
+def test_package_import_does_not_load_model_dependencies():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [sys.executable, "-c",
+         "import sys, sam3; assert 'torch' not in sys.modules; "
+         "assert 'sam3.model_builder' not in sys.modules; "
+         "assert 'SAM3' in dir(sam3)"],
+        check=True,
+    )
 
 
 if __name__ == "__main__":

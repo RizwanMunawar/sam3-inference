@@ -103,7 +103,8 @@ class SAM3:
 
     def __init__(
         self, model=None, device=None, *, compile=False, text_cache_size=16,
-        imgsz=1008, backbone_precision="fp32",
+        imgsz=1008, backbone_precision="fp32", cpu_packed_mlp=False,
+        cpu_packed_attention=False,
     ):
         """Use a local checkpoint, or download the default SAM 3 weights."""
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -116,6 +117,9 @@ class SAM3:
             device=self.device,
             compile=compile,
             resolution=imgsz,
+            cpu_packed_mlp=cpu_packed_mlp,
+            cpu_packed_attention=cpu_packed_attention,
+            trim_text_padding=True,
         )
         self.processor = Sam3Processor(
             network, device=self.device, text_cache_size=text_cache_size,

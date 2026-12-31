@@ -7,11 +7,7 @@ Adapted from:
 3. https://github.com/lucidrains/rotary-embedding-torch
 """
 
-from typing import Optional
-
 import torch
-from einops import rearrange, repeat
-from torch import broadcast_tensors, nn
 
 
 def init_t_xy(end_x: int, end_y: int, scale: float = 1.0, offset: int = 0, device=None):
@@ -112,50 +108,3 @@ def apply_rotary_enc_real(
     # xq_out = torch.view_as_real(torch.complex(xq_real, xq_imag) * torch.complex(freqs_cis_real, freqs_cis_imag)).flatten(3)
     # xk_out = torch.view_as_real(torch.compelx(xk_real, xk_imag) * torch.complex(freqs_cis_real, freqs_cis_imag)).flatten(3)
     return xq_out.type_as(xq).to(xq.device), xk_out.type_as(xk).to(xk.device)
-
-
-# rotary embedding helper functions
-def broadcat(tensors, dim=-1):
-    broadcasted_tensors = broadcast_tensors(*tensors)
-    return torch.cat(broadcasted_tensors, dim=dim)
-
-
-def rotate_half(x: torch.Tensor):
-    x = rearrange(x, "... (d r) -> ... d r", r=2)
-    x1, x2 = x.unbind(dim=-1)
-    x = torch.stack((-x2, x1), dim=-1)
-    return rearrange(x, "... d r -> ... (d r)")
-
-
-class VisionRotaryEmbeddingVE(nn.Module):
-    def __init__(
-        self,
-        dim: int,
-        seq_len: int,
-        pt_seq_len: Optional[int] = None,
-        theta: float = 10000.0,
-        offset: int = 1,  # specific to VE
-    ):
-        super().__init__()
-
-        freqs = 1.0 / (theta ** (torch.arange(0, dim, 2)[: (dim // 2)].float() / dim))
-        scale = 1.0
-        if pt_seq_len is not None:
-            scale = pt_seq_len / seq_len
-
-        # offset of +1 following VE - even though for the
-        # attention op only differences matter
-        t = torch.arange(seq_len) * scale + offset
-
-        freqs = torch.einsum("..., f -> ... f", t, freqs)
-        freqs = repeat(freqs, "... n -> ... (n r)", r=2)
-
-        freqs = broadcat((freqs[None, :, :], freqs[:, None, :]), dim=-1)
-        freqs_cos = freqs.cos().view(-1, freqs.shape[-1])
-        freqs_sin = freqs.sin().view(-1, freqs.shape[-1])
-
-        self.register_buffer("freqs_cos", freqs_cos)
-        self.register_buffer("freqs_sin", freqs_sin)
-
-    def forward(self, t: torch.Tensor):
-        return t * self.freqs_cos + rotate_half(t) * self.freqs_sin

@@ -19,11 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 
-try:
-    from timm.layers import DropPath, Mlp, trunc_normal_
-except ModuleNotFoundError:
-    # compatibility for older timm versions
-    from timm.models.layers import DropPath, Mlp, trunc_normal_
+from timm.layers import DropPath, Mlp, trunc_normal_
 from torch import Tensor
 
 from .model_misc import LayerScale
@@ -88,6 +84,54 @@ def apply_rotary_enc(
         freqs_cis = freqs_cis.repeat(*([1] * (freqs_cis.ndim - 2)), r, 1)
     xk_out = torch.view_as_real(xk_ * freqs_cis).flatten(3)
     return xq_out.type_as(xq).to(xq.device), xk_out.type_as(xk).to(xk.device)
+
+
+
+def apply_rotary_enc_pair(qk: Tensor, freqs_cis: Tensor) -> Tensor:
+    """Apply identical complex RoPE to both queries and keys in one operation."""
+    qk_complex = torch.view_as_complex(qk.float().reshape(*qk.shape[:-1], -1, 2))
+    freqs_cis = reshape_for_broadcast(freqs_cis, qk_complex)
+    return torch.view_as_real(qk_complex * freqs_cis).flatten(-2).type_as(qk)
+
+
+class PackedProjection(nn.Linear):
+    """FP32 oneDNN weight packing for large CPU attention projections."""
+
+    def __init__(self, *args, cpu_packed=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cpu_packed = cpu_packed
+        self._packed = None
+        self._packing_failed = False
+
+    def _apply(self, fn, recurse=True):
+        self._packed = None
+        self._packing_failed = False
+        return super()._apply(fn, recurse=recurse)
+
+    def forward(self, x):
+        w = self.weight
+        if (
+            not self.cpu_packed or self._packing_failed or self.training
+            or torch.is_grad_enabled() or torch.compiler.is_compiling()
+            or x.device.type != "cpu" or x.dtype != torch.float32 or w.dtype != torch.float32
+            or torch.is_autocast_enabled("cpu") or torch.is_inference(w)
+            or not torch.backends.mkldnn.is_available() or not torch.backends.mkldnn.enabled
+            or x.shape[-1] < 256 or x.numel() // x.shape[-1] < 512
+            or not hasattr(torch.ops.mkldnn, "_reorder_linear_weight")
+            or not hasattr(torch.ops.mkldnn, "_linear_pointwise")
+        ):
+            return super().forward(x)
+        flat = x.reshape(-1, x.shape[-1]).contiguous()
+        key = (id(w), w.data_ptr(), w._version, flat.shape[0])
+        try:
+            if self._packed is None or self._packed[0] != key:
+                self._packed = (key, torch.ops.mkldnn._reorder_linear_weight(w, flat.shape[0]))
+            result = torch.ops.mkldnn._linear_pointwise(flat, self._packed[1], self.bias, "none", [], None)
+            return result.reshape(*x.shape[:-1], result.shape[-1])
+        except (RuntimeError, NotImplementedError):
+            self._packed = None
+            self._packing_failed = True
+            return super().forward(x)
 
 
 def window_partition(x: Tensor, window_size: int) -> Tuple[Tensor, Tuple[int, int]]:
@@ -352,6 +396,7 @@ class Attention(nn.Module):
         rope_theta: float = 10000.0,
         rope_pt_size: Optional[Tuple[int, int]] = None,
         rope_interp: bool = False,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:
@@ -375,8 +420,9 @@ class Attention(nn.Module):
         self.scale = self.head_dim**-0.5
         self.cls_token = cls_token
 
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-        self.proj = nn.Linear(dim, dim)
+        self.qkv = PackedProjection(dim, dim * 3, bias=qkv_bias, cpu_packed=cpu_packed_attention)
+        self.proj = PackedProjection(dim, dim, cpu_packed=cpu_packed_attention)
+        self.fuse_cuda_rope = True
 
         # rel_pos embeddings and rope
         self.use_rel_pos = use_rel_pos
@@ -479,10 +525,14 @@ class Attention(nn.Module):
         # qkv with shape (3, B, nHead, L, C)
         qkv = self.qkv(x).reshape(B, L, 3, self.num_heads, -1)
         # q, k, v with shape (B, nHead, L, C)
-        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        qkv = qkv.permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
 
-        # handle rope and rel pos embeddings
-        q, k = self._apply_rope(q, k)
+        # On CUDA, rotate the two projections together to reduce kernel launches.
+        if x.is_cuda and self.use_rope and self.fuse_cuda_rope:
+            q, k = apply_rotary_enc_pair(qkv[:2], self.freqs_cis).unbind(0)
+        else:
+            q, k = self._apply_rope(q, k)
         if self.use_rel_pos:
             q, k = concat_rel_pos(
                 q.flatten(0, 1),
@@ -515,6 +565,80 @@ class Attention(nn.Module):
         return x
 
 
+class PackedMlp(Mlp):
+    """Use oneDNN's FP32 packed linear/GELU kernels for large CPU inference MLPs.
+
+    Packed weights are derived from, not substituted for, the checkpoint
+    parameters. They are cached per layer, never serialized, and invalidated
+    whenever a weight changes or the module moves devices. Other devices,
+    training, autocast, and unsupported backends use the ordinary MLP.
+    """
+
+    def __init__(self, *args, cpu_packed=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cpu_packed = cpu_packed
+        self._packed_weights = {}
+        self._packing_failed = False
+
+    def _apply(self, fn, recurse=True):
+        self._packed_weights.clear()
+        self._packing_failed = False
+        return super()._apply(fn, recurse=recurse)
+
+    def _packed_linear(self, layer, x, activation):
+        weight = layer.weight
+        # For inference tensors there is no version counter, so do not cache
+        # them. Normal model parameters have a version counter.
+        version = weight._version
+        flat = x.reshape(-1, x.shape[-1]).contiguous()
+        key = (id(weight), weight.data_ptr(), version, flat.shape[0])
+        name = "fc1" if layer is self.fc1 else "fc2"
+        cached = self._packed_weights.get(name)
+        if cached is None or cached[0] != key:
+            packed = torch.ops.mkldnn._reorder_linear_weight(weight, flat.shape[0])
+            self._packed_weights[name] = (key, packed)
+        else:
+            packed = cached[1]
+        result = torch.ops.mkldnn._linear_pointwise(
+            flat, packed, layer.bias, activation, [],
+            "none" if activation == "gelu" else None,
+        )
+        return result.reshape(*x.shape[:-1], result.shape[-1])
+
+    def forward(self, x):
+        if (
+            not self.cpu_packed or self._packing_failed or self.training
+            or torch.is_grad_enabled() or torch.compiler.is_compiling()
+            or x.device.type != "cpu" or x.dtype != torch.float32
+            or self.fc1.weight.dtype != torch.float32
+            or self.fc2.weight.dtype != torch.float32
+            or torch.is_autocast_enabled("cpu")
+            or not torch.backends.mkldnn.is_available()
+            or not torch.backends.mkldnn.enabled
+            or not isinstance(self.fc1, nn.Linear)
+            or not isinstance(self.fc2, nn.Linear)
+            or torch.is_inference(self.fc1.weight)
+            or torch.is_inference(self.fc2.weight)
+            or not isinstance(self.act, nn.GELU)
+            or self.act.approximate != "none"
+            or not isinstance(self.norm, nn.Identity)
+            or x.shape[-1] < 256 or x.numel() // x.shape[-1] < 512
+            or not hasattr(torch.ops.mkldnn, "_reorder_linear_weight")
+            or not hasattr(torch.ops.mkldnn, "_linear_pointwise")
+        ):
+            return super().forward(x)
+
+        try:
+            hidden = self._packed_linear(self.fc1, x, "gelu")
+            return self._packed_linear(self.fc2, hidden, "none")
+        except (RuntimeError, NotImplementedError):
+            # Some PyTorch builds do not implement these CPU kernels. Keep
+            # the normal FP32 path available without repeated failed packing.
+            self._packed_weights.clear()
+            self._packing_failed = True
+            return super().forward(x)
+
+
 class Block(nn.Module):
     """Transformer blocks with support of window attention"""
 
@@ -539,6 +663,8 @@ class Block(nn.Module):
         cls_token: bool = False,
         dropout: float = 0.0,
         init_values: Optional[float] = None,
+        cpu_packed_mlp: bool = False,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:
@@ -575,6 +701,7 @@ class Block(nn.Module):
             rope_pt_size=rope_pt_size,
             rope_interp=rope_interp,
             cls_token=cls_token,
+            cpu_packed_attention=cpu_packed_attention,
         )
         self.ls1 = (
             LayerScale(dim, init_values=init_values) if init_values else nn.Identity()
@@ -582,8 +709,9 @@ class Block(nn.Module):
         self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
 
         self.norm2 = norm_layer(dim)
-        self.mlp = Mlp(
+        self.mlp = PackedMlp(
             in_features=dim,
+            cpu_packed=cpu_packed_mlp,
             hidden_features=int(dim * mlp_ratio),
             act_layer=act_layer,
             drop=(dropout, 0.0),
@@ -593,22 +721,31 @@ class Block(nn.Module):
         )
         self.dropout = nn.Dropout(dropout)
         self.window_size = window_size
+        self.inplace_cuda_residual = True
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, *, prepartitioned=False) -> Tensor:
         shortcut = x
         x = self.norm1(x)
-        # Window partition
-        if self.window_size > 0:
+        # The caller can keep unpadded windows across consecutive eval blocks.
+        partition = self.window_size > 0 and not prepartitioned
+        if partition:
             H, W = x.shape[1], x.shape[2]
             x, pad_hw = window_partition(x, self.window_size)
 
         x = self.ls1(self.attn(x))
         # Reverse window partition
-        if self.window_size > 0:
+        if partition:
             x = window_unpartition(x, self.window_size, pad_hw, (H, W))
 
-        x = shortcut + self.dropout(self.drop_path(x))
-        x = x + self.dropout(self.drop_path(self.ls2(self.mlp(self.norm2(x)))))
+        if (self.inplace_cuda_residual and not self.training and not torch.is_grad_enabled()
+                and x.is_cuda and not torch.compiler.is_compiling()):
+            # Attention produced a fresh tensor. Reuse its storage for the
+            # residual and avoid another full-size allocation on CUDA.
+            x = torch.add(shortcut, x, out=x)
+            x.add_(self.ls2(self.mlp(self.norm2(x))))
+        else:
+            x = shortcut + self.dropout(self.drop_path(x))
+            x = x + self.dropout(self.drop_path(self.ls2(self.mlp(self.norm2(x)))))
 
         return x
 
@@ -653,6 +790,8 @@ class ViT(nn.Module):
         bias_patch_embed: bool = True,
         compile_mode: Optional[str] = None,
         use_act_checkpoint: bool = True,
+        cpu_packed_mlp: bool = False,
+        cpu_packed_attention: bool = False,
     ):
         """
         Args:
@@ -746,7 +885,7 @@ class ViT(nn.Module):
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]
 
         self.blocks = nn.ModuleList()
-        cur_stage = 1
+        self.use_act_checkpoint = use_act_checkpoint
         for i in range(depth):
             block = Block(
                 dim=embed_dim,
@@ -770,16 +909,14 @@ class ViT(nn.Module):
                 cls_token=self.retain_cls_token,
                 dropout=dropout,
                 init_values=init_values,
+                cpu_packed_mlp=cpu_packed_mlp,
+                cpu_packed_attention=cpu_packed_attention,
             )
-
-            if i not in window_block_indexes:
-                cur_stage += 1
-
-            self.use_act_checkpoint = use_act_checkpoint
 
             self.blocks.append(block)
 
         self.return_interm_layers = return_interm_layers
+        self.reuse_windows = None  # auto: reuse unpadded windows on CUDA only
         self.channel_list = (
             [embed_dim] * len(self.full_attn_ids)
             if return_interm_layers
@@ -833,14 +970,34 @@ class ViT(nn.Module):
         x = self.ln_pre(x)
 
         outputs = []
+        # At SAM3's supported resolutions (24/48/72 tokens per side),
+        # windows tile the grid without padding. LayerNorm, MLP and eval-mode
+        # residuals act independently per token; keep the same windows until
+        # global attention instead of copying the grid twice per local block.
+        reuse_windows = x.is_cuda if self.reuse_windows is None else self.reuse_windows
+        reuse = reuse_windows and not self.training and not torch.is_grad_enabled() and x.ndim == 4
+        active_window = 0
         for i, blk in enumerate(self.blocks):
-            if self.use_act_checkpoint and self.training:
+            window = blk.window_size
+            keep = reuse and window > 0 and h % window == 0 and w % window == 0
+            if active_window and (not keep or window != active_window):
+                x = window_unpartition(x, active_window, (h, w), (h, w))
+                active_window = 0
+            if keep:
+                if not active_window:
+                    x, _ = window_partition(x, window)
+                    active_window = window
+                x = blk(x, prepartitioned=True)
+            elif self.use_act_checkpoint and self.training:
                 x = checkpoint.checkpoint(blk, x, use_reentrant=False)
             else:
                 x = blk(x)
             if (i == self.full_attn_ids[-1]) or (
                 self.return_interm_layers and i in self.full_attn_ids
             ):
+                if active_window:
+                    x = window_unpartition(x, active_window, (h, w), (h, w))
+                    active_window = 0
                 if i == self.full_attn_ids[-1]:
                     x = self.ln_post(x)
 

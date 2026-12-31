@@ -46,7 +46,7 @@ def build_parser():
     image.add_argument("--conf", "--confidence", type=_range_01, default=0.5)
     image.add_argument("--imgsz", type=int, choices=(336, 672, 1008), default=1008)
     image.add_argument("--backbone-precision", choices=("fp32", "bf16", "fp16"), default="fp32")
-    image.add_argument("--compile", action="store_true", help="Compile the model where supported")
+    image.add_argument("--compile", action="store_true", help="Compile the PyTorch model where supported")
     modes = image.add_mutually_exclusive_group()
     modes.add_argument("--detect-only", action="store_true", help="Skip mask decoding")
     modes.add_argument("--prune-masks", action="store_true", help="Decode only accepted mask queries")

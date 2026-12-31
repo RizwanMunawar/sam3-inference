@@ -44,20 +44,6 @@ def interpolate(
 
 
 @dataclass
-class BatchedPointer:
-    stage_ids: MyTensor
-    stage_ids__type = torch.long
-    query_ids: MyTensor
-    query_ids__type = torch.long
-    object_ids: MyTensor
-    object_ids__type = torch.long
-    ptr_mask: MyTensor
-    ptr_mask__type = torch.bool
-    ptr_types: MyTensor
-    ptr_types__type = torch.long
-
-
-@dataclass
 class FindStage:
     img_ids: MyTensor
     img_ids__type = torch.long

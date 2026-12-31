@@ -1,0 +1,181 @@
+name: CPU inference comparison
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-cpu-inference-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    # Fork pull requests cannot access the gated checkpoint secret.
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      BASELINE_SHA: 8a0d491a3db545df8ef4a72893a01dbb5de8a33d
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: optimized
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: facebookresearch/sam3
+          ref: ${{ env.BASELINE_SHA }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install shared CPU dependencies
+        run: |
+          python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install ./optimized "setuptools<81" triton==3.3.0 einops scipy psutil "opencv-python-headless<4.12"
+          python -m pip check
+      - name: Enable CPU-only upstream FP32 execution
+        run: python optimized/.github/scripts/prepare_upstream.py upstream --device cpu
+      - name: Download shared official checkpoint
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+
+          token = os.environ.get("HF_TOKEN")
+          if not token:
+              raise SystemExit("Set repository secret HF_TOKEN with approved facebook/sam3 access.")
+          checkpoint = hf_hub_download(repo_id="facebook/sam3", filename="sam3.pt", token=token)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"SAM3_CHECKPOINT={checkpoint}\n")
+          PY
+      - name: Compare full-resolution CPU inference
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          python optimized/.github/scripts/compare_inference.py \
+            --upstream upstream --optimized optimized --checkpoint "$SAM3_CHECKPOINT" \
+            --device cpu --packed --output cpu-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-inference-results-pytorch
+          path: cpu-results.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify real-checkpoint output agreement
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("cpu-results.json").read_text())
+          failures = [row["image"] for row in report["rows"] if not row["agrees"]]
+          if failures:
+              raise SystemExit("Output agreement regression: " + ", ".join(failures))
+          print("All three real-checkpoint output comparisons passed.")
+          PY
+
+  update-readme:
+    needs: compare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpu-inference-results-pytorch
+          path: ${{ runner.temp }}/cpu-inference-results
+      - name: Update generated CPU table
+        env:
+          REPORT: ${{ runner.temp }}/cpu-inference-results/cpu-results.json
+        run: |
+          python3 - <<'PY'
+          import json
+          import math
+          import os
+          import re
+          from datetime import date
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT"]).read_text())
+          assert report["revision"] == os.environ["GITHUB_SHA"]
+          assert report["backend"] == "pytorch"
+          assert all(row["agrees"] for row in report["rows"])
+          for name in ("revision", "baseline"):
+              assert re.fullmatch(r"[0-9a-f]{40}", report[name])
+          assert re.fullmatch(r"[0-9a-f]{64}", report["checkpoint_sha256"])
+          date.fromisoformat(report["date"])
+          def safe(value):
+              return re.sub(r"[^a-zA-Z0-9 .()+_@/-]", "", str(value))[:120]
+
+          expected = [("dogs.jpg", "dog"), ("apples.jpg", "apple"), ("car.jpg", "car")]
+          assert [(row["image"], row["prompt"]) for row in report["rows"]] == expected
+          lines = [
+              "| Image | Prompt | Original SAM 3 (ms) | This Repo (ms) | Speedup | Output agreement |",
+              "| --- | --- | ---: | ---: | ---: | --- |",
+          ]
+          for row in report["rows"]:
+              old, new = row["original_ms"], row["optimized_ms"]
+              assert math.isfinite(old) and math.isfinite(new) and old > 0 and new > 0
+              a, b = row["original_count"], row["optimized_count"]
+              assert type(a) is int and type(b) is int and a >= 0 and b >= 0
+              iou = row["min_iou"]
+              assert iou is None or (math.isfinite(iou) and 0 <= iou <= 1)
+              assert type(row["agrees"]) is bool
+              agreement = f"{a}/{b} objects"
+              if iou is not None:
+                  agreement += f", min IoU {iou:.4f}"
+              agreement += " (match)" if row["agrees"] else " (check)"
+              lines.append(f"| {row['image']} | {row['prompt']} | {old:,.1f} | {new:,.1f} | {old/new:.2f}× | {agreement} |")
+
+          lines += [
+              "",
+              f"Last measured: **{report['date']} UTC** · ubuntu-latest · {safe(report['cpu'])} · 4 threads · PyTorch {safe(report['torch'])}.",
+              "",
+              "Median of 3 predictions after 1 warmup per image; FP32, 1008 px, confidence 0.3, text cache disabled. Model loading, disk I/O and rendering excluded.",
+              f"Original SAM 3: [`{report['baseline'][:7]}`](https://github.com/facebookresearch/sam3/commit/{report['baseline']}) (CPU cache placement, FP32 fused MLP and ROI memory compatibility fixes). SAM3 Inference: [`{report['revision'][:7]}`](https://github.com/{os.environ['GITHUB_REPOSITORY']}/commit/{report['revision']}).",
+              "Agreement: same nonzero object count, minimum score-ordered mask IoU ≥ 0.995, boxes within 0.1 px and confidence within 0.001. Counts shown as original/optimized.",
+          ]
+          path = Path("README.md")
+          text = path.read_text()
+          start, end = "<!-- cpu-inference-results:start -->", "<!-- cpu-inference-results:end -->"
+          assert text.count(start) == text.count(end) == 1
+          prefix, rest = text.split(start)
+          _, suffix = rest.split(end)
+          path.write_text(prefix + start + "\n" + "\n".join(lines) + "\n" + end + suffix)
+          PY
+      - name: Commit README directly to main
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "Main advanced during comparison; the newer main run will publish its own results."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "README is already up to date."
+            exit 0
+          fi
+          git commit -m "docs: update CPU inference comparison"
+          git push origin HEAD:main

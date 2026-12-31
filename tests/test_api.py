@@ -153,6 +153,8 @@ def test_speed_options_propagate_to_builder_and_processor(monkeypatch):
     monkeypatch.setattr("sam3.api.Sam3Processor", processor)
     SAM3(device="cpu", imgsz=672, backbone_precision="bf16")
     assert builder.call_args.kwargs["resolution"] == 672
+    assert builder.call_args.kwargs["cpu_packed_mlp"] is False
+    assert builder.call_args.kwargs["cpu_packed_attention"] is False
     assert processor.call_args.kwargs["resolution"] == 672
     assert processor.call_args.kwargs["backbone_precision"] == "bf16"
     with pytest.raises(ValueError, match="imgsz"):

@@ -41,6 +41,7 @@ class SAM3VLBackbone(nn.Module):
         )
         self.language_backbone = text
         self.scalp = scalp
+        self.skip_discarded_levels = True
         # allow running activation checkpointing on the entire vision and language backbones
         self.act_ckpt_whole_vision_backbone = act_ckpt_whole_vision_backbone
         self.act_ckpt_whole_language_backbone = act_ckpt_whole_language_backbone
@@ -83,10 +84,19 @@ class SAM3VLBackbone(nn.Module):
 
     def _forward_image_no_act_ckpt(self, samples):
         # Forward through backbone
-        sam3_features, sam3_pos, sam2_features, sam2_pos = self.vision_backbone.forward(
-            samples
+        # The coarsest neck maps are discarded immediately below. Keep their
+        # weights for checkpoint compatibility but skip their computation in eval.
+        drop_last = (
+            self.scalp if self.skip_discarded_levels and not self.training
+            and not torch.is_grad_enabled()
+            and isinstance(self.vision_backbone, Sam3DualViTDetNeck)
+            and 0 < self.scalp < len(self.vision_backbone.convs) else 0
         )
-        if self.scalp > 0:
+        options = {"drop_last": drop_last} if drop_last else {}
+        sam3_features, sam3_pos, sam2_features, sam2_pos = self.vision_backbone.forward(
+            samples, **options
+        )
+        if self.scalp > 0 and not drop_last:
             # Discard the lowest resolution features
             sam3_features, sam3_pos = (
                 sam3_features[: -self.scalp],
